@@ -74,6 +74,16 @@ jobs:
           export PRODUCTION_DB_CA_FILE="$RUNNER_TEMP/production-ca.crt"
           export PRODUCTION_PG_DUMP="$RUNNER_TEMP/pg_dump"
           node scripts/backup/production-candidate/operational-run.mjs "$MODE" "$RUNNER_TEMP/production-input.json" "$RUNNER_TEMP/production-receipt.jsonl"
+          node --input-type=module <<'SUMMARY'
+          import { readFileSync } from "node:fs";
+          import { join } from "node:path";
+          function summarize(p){
+           const numeric=(value,keys)=>Object.fromEntries(keys.flatMap(k=>Number.isSafeInteger(value?.[k])&&value[k]>=0?[[k,value[k]]]:[]));
+           return {receiptSummary:'production-commissioning-counters-v1',status:/^[a-z_]{1,80}$/.test(p?.status??'')?p.status:'unrecognized',...numeric(p,['totalPacks','existingPacks','newPacks','pendingPacks']),sourceUsage:numeric(p?.sourceUsage,['requests','bytes']),destinationUsage:numeric(p?.destinationUsage,['requests','bytes','uploaded','classB','classC']),forecast:numeric(p?.forecast,['newCipherUpper','downloadUpper','restoreBytes','classB','classC','maxRequests']),fullServiceRpoRtoCertified:false};
+          }
+          const rows = readFileSync(join(process.env.RUNNER_TEMP,"production-receipt.jsonl"),"utf8").trim().split("\n");
+          console.log(JSON.stringify(summarize(JSON.parse(rows.at(-1)))));
+          SUMMARY
       - name: Remove only commissioning dump clients
         if: always()
         run: docker ps -aq --filter label=xfinder.production-backup-client=true | xargs --no-run-if-empty docker rm --force
