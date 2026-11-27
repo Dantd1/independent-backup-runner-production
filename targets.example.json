@@ -1,0 +1,14 @@
+{
+  "environment": "production",
+  "projectRef": "pppppppppppppppppppp",
+  "cfAccount": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "repository": "example/backup-production",
+  "stagingProjectRef": "ssssssssssssssssssss",
+  "stagingRepository": "example/backup-staging",
+  "sitesOrigin": "https://sites.example.invalid",
+  "workerName": "xfinder-backup-export-production",
+  "dumpRole": "xfinder_backup_dump_review",
+  "exportRole": "xfinder_backup_export_review",
+  "kvNamespace": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "r2Bucket": "synthetic-sites-production"
+}

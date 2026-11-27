@@ -1,0 +1,10 @@
+node_modules/
+.env*
+*.age
+*.dump
+*.jsonl
+installation-*.json
+approval*.json
+escrow*.json
+targets*.json
+!targets.example.json

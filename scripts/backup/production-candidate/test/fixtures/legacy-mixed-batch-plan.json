@@ -1,0 +1,78 @@
+{
+  "description": "Synthetic mixed non-database v1 plan generated before mutable-family separation; contains no keys or recovery identity.",
+  "sourceCommit": "a151c6593f3e09bae65b8a5f8e445e0a3243a233",
+  "plan": {
+    "packs": [
+      {
+        "name": "production/packs/v1/b5792af9824c4f25c0300d161e37cdd2a06c45bc24eaa7cd5f6889152f1f6e92.age",
+        "digest": "b5792af9824c4f25c0300d161e37cdd2a06c45bc24eaa7cd5f6889152f1f6e92",
+        "keyVersion": "v1",
+        "scope": {
+          "environment": "production",
+          "projectRef": "pppppppppppppppppppp",
+          "cfAccount": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "r2Bucket": "synthetic-sites-production",
+          "kvNamespace": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "descriptors": [
+          {
+            "id": "configuration/0",
+            "size": 16,
+            "metadata": {
+              "kind": "configuration",
+              "item": {
+                "name": "configuration/0"
+              }
+            },
+            "contentDigest": "ec356eea78fb4cbccc9885fa5c4159f62ee2b8d547bd5ee38e7e240d637b1ff5"
+          },
+          {
+            "id": "kv/0",
+            "size": 15,
+            "metadata": {
+              "kind": "kv",
+              "item": {
+                "name": "kv/0"
+              }
+            },
+            "contentDigest": "6e9ad00716ce9b360ada47b8da2d22c754351358e4be0baaabe1dfea26e677a8"
+          },
+          {
+            "id": "r2/0",
+            "size": 14,
+            "metadata": {
+              "kind": "r2",
+              "item": {
+                "name": "r2/0",
+                "key": "r2/0"
+              }
+            }
+          },
+          {
+            "id": "storage/0",
+            "size": 15,
+            "metadata": {
+              "kind": "storage",
+              "item": {
+                "name": "storage/0"
+              }
+            }
+          }
+        ],
+        "plainBytes": 1390,
+        "headerBytes": 1318,
+        "cipherUpperBytes": 17806,
+        "group": "0"
+      }
+    ],
+    "records": 4,
+    "keyVersion": "v1",
+    "scope": {
+      "environment": "production",
+      "projectRef": "pppppppppppppppppppp",
+      "cfAccount": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "r2Bucket": "synthetic-sites-production",
+      "kvNamespace": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  }
+}

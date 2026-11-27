@@ -1,0 +1,197 @@
+import { createHmac } from "node:crypto";
+import {
+  productionContract,
+  productionSitesOrigin,
+  validateBindings,
+} from "./policy.mjs";
+export const requireSafe = (ok, code) => {
+  if (!ok) throw Object.assign(Error(code), { safeCode: code });
+};
+export function boundedHttp(
+  { fetcher = fetch, maxRequests, maxBytes, timeoutMs = 15000 } = {},
+) {
+  requireSafe(
+    [maxRequests, maxBytes, timeoutMs].every((n) =>
+      Number.isSafeInteger(n) && n > 0
+    ),
+    "http_limits_required",
+  );
+  let requests = 0, bytes = 0, closed = false;
+  return {
+    async request(
+      url,
+      options = {},
+      limit = maxBytes,
+      { allowNotFound = false } = {},
+    ) {
+      requireSafe(
+        !closed && requests < maxRequests && bytes < maxBytes,
+        "http_budget_or_closed",
+      );
+      requireSafe(
+        Number.isSafeInteger(limit) && limit > 0 && limit <= maxBytes,
+        "http_response_limit_required",
+      );
+      requests++;
+      const abort = new AbortController(),
+        timer = setTimeout(() => abort.abort(), timeoutMs);
+      const chunks = [];
+      let reader;
+      // Race even an injected transport that ignores abort; late responses are cancelled.
+      const deadline = new Promise((_, reject) =>
+        abort.signal.addEventListener("abort", () =>
+          reject(
+            Object.assign(Error("http_deadline"), {
+              safeCode: "http_deadline",
+            }),
+          ), { once: true })
+      );
+      let responseTask;
+      try {
+        responseTask = Promise.resolve().then(() =>
+          fetcher(url, { ...options, redirect: "error", signal: abort.signal })
+        );
+        responseTask.then((r) => {
+          if (abort.signal.aborted) {
+            r.body?.cancel().catch(() => {});
+          }
+        }, () => {});
+        const response = await Promise.race([responseTask, deadline]);
+        requireSafe(
+          response instanceof Response &&
+            (response.ok || allowNotFound && response.status === 404) &&
+            !response.redirected,
+          "http_response_rejected",
+        );
+        if (options.method === "HEAD" || response.status === 404) {
+          response.body?.cancel().catch(() => {});
+          return {
+            bytes: Buffer.alloc(0),
+            headers: response.headers,
+            status: response.status,
+          };
+        }
+        reader = response.body?.getReader();
+        requireSafe(reader, "http_body_required");
+        let size = 0;
+        while (true) {
+          const { done, value } = await Promise.race([reader.read(), deadline]);
+          if (done) {
+            break;
+          }
+          bytes += value.byteLength;
+          size += value.byteLength;
+          requireSafe(
+            bytes <= maxBytes && size <= limit,
+            "http_bytes_exceeded",
+          );
+          chunks.push(Buffer.from(value));
+        }
+        return {
+          bytes: Buffer.concat(chunks),
+          headers: response.headers,
+          status: response.status,
+        };
+      } catch (e) {
+        abort.abort();
+        reader?.cancel().catch(() => {});
+        throw Object.assign(Error(e.safeCode || "http_transport_failed"), {
+          safeCode: e.safeCode || "http_transport_failed",
+        });
+      } finally {
+        clearTimeout(timer);
+        for (const chunk of chunks) chunk.fill(0);
+        reader?.releaseLock();
+      }
+    },
+    usage: () => ({ requests, bytes }),
+    close: () => {
+      closed = true;
+    },
+  };
+}
+export function createAuthenticatedReadTransport(
+  config,
+  { keys, fetcher, maxRequests, maxBytes, timeoutMs, now = () => Date.now() } =
+    {},
+) {
+  const contract = productionContract(config.anchors);
+  validateBindings(contract, config.observed);
+  const observed = structuredClone(config.observed);
+  const http = boundedHttp({ fetcher, maxRequests, maxBytes, timeoutMs });
+  const secrets = {};
+  for (const source of ["storage", "sites"]) {
+    requireSafe(
+      Buffer.isBuffer(keys?.[source]) && keys[source].length >= 32,
+      "source_signing_key_required",
+    );
+    secrets[source] = Buffer.from(keys[source]);
+  }
+  const endpoints = {
+    storage:
+      `https://${contract.production.projectRef}.supabase.co/functions/v1/production-backup-export`,
+    sites: productionSitesOrigin(contract.production) +
+      "/internal/production-backup-export",
+  };
+  let closed = false;
+  return {
+    async request(input) {
+      requireSafe(!closed, "source_transport_closed");
+      const { source, operation, ...args } = input || {};
+      const allowed = {
+        storage: ["metadata", "catalog", "storage.get"],
+        sites: ["metadata", "sites.catalog", "r2.get", "kv.get"],
+      };
+      requireSafe(
+        allowed[source]?.includes(operation),
+        "source_operation_rejected",
+      );
+      const fields = operation === "storage.get"
+        ? ["bucket", "name"]
+        : ["r2.get", "kv.get"].includes(operation)
+        ? ["name"]
+        : [];
+      requireSafe(
+        Object.keys(args).length === fields.length &&
+          fields.every((k) =>
+            typeof args[k] === "string" && args[k].length > 0
+          ),
+        "source_arguments_rejected",
+      );
+      const body = JSON.stringify({ operation, ...args }),
+        timestamp = String(now());
+      const headers = {
+        "content-type": "application/json",
+        "x-backup-key-id": observed.credentials[source].issuerId,
+        "x-backup-time": timestamp,
+        "x-backup-signature": createHmac("sha256", secrets[source]).update(
+          timestamp + "\n" + body,
+        ).digest("hex"),
+      };
+      const result = await http.request(endpoints[source], {
+        method: "POST",
+        headers,
+        body,
+      });
+      try {
+        return new Response(result.bytes, {
+          headers: {
+            "content-type": result.headers.get("content-type") ||
+              "application/octet-stream",
+            ...(result.headers.get("etag")
+              ? { etag: result.headers.get("etag") }
+              : {}),
+          },
+        });
+      } finally {
+        result.bytes.fill(0);
+      }
+    },
+    usage: http.usage,
+    close() {
+      closed = true;
+      http.close();
+      Object.values(secrets).forEach((b) => b.fill(0));
+    },
+  };
+}
