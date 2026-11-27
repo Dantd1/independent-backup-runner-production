@@ -1,3 +1,4 @@
+# Registration refresh only; manual trigger and closed capture gates preserved.
 # Review artifact only: no schedule and no environment/repository created.
 name: Production backup commissioning
 on:
@@ -24,7 +25,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: '22'
+          node-version: "22"
       - working-directory: scripts/backup/production-candidate
         run: npm ci --ignore-scripts --no-audit --no-fund
       - working-directory: scripts/backup/production-candidate

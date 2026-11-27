@@ -10,8 +10,8 @@
   "files": [
     {
       "path": ".github/workflows/commission.yml",
-      "bytes": 3956,
-      "sha256": "a7e39e660b5b37936ee9cb679af15e0c5281135b2dbe546ef1a767fedea11535"
+      "bytes": 4036,
+      "sha256": "f51a128367f5867d7d0d0599986ca87e6f46d9a7806f20542d39a56302edac9f"
     },
     {
       "path": ".gitignore",
