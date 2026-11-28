@@ -2,6 +2,7 @@ import { open, readFile } from "node:fs/promises";
 import process from "node:process";
 import { runProductionOperation } from "./operational.mjs";
 import { safeHttpDiagnostic } from "./http.mjs";
+import { safeCatalogDiagnostic } from "./sources.mjs";
 const [command = "plan", input, receipt] = process.argv.slice(2);
 let output;
 try {
@@ -45,6 +46,7 @@ try {
       status: "blocked",
       code,
       httpDiagnostic: safeHttpDiagnostic(error.httpDiagnostic),
+      catalogDiagnostic: safeCatalogDiagnostic(error.catalogDiagnostic),
       fullServiceRpoRtoCertified: false,
     }),
   );

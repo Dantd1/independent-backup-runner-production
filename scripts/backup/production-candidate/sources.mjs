@@ -11,6 +11,98 @@ const check = (ok, code) => {
   if (!ok) fail(code);
 };
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
+const catalogGroups = [
+  "storageBuckets",
+  "storageObjects",
+  "siteObjects",
+  "siteKeys",
+];
+const canonical = (v) =>
+  Array.isArray(v)
+    ? v.map(canonical)
+    : v && typeof v === "object"
+    ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])]))
+    : v;
+const metadataJson = (v) => JSON.stringify(canonical(v));
+const collectionKey = (group, v) =>
+  group === "storageBuckets"
+    ? v.id
+    : group === "storageObjects"
+    ? JSON.stringify([v.bucket, v.name])
+    : group === "siteObjects"
+    ? v.key
+    : v.name;
+const collections = (c) => ({
+  storageBuckets: c.storage.buckets,
+  storageObjects: c.storage.objects,
+  siteObjects: c.sites.objects,
+  siteKeys: c.sites.keys,
+});
+function canonicalCatalog(c) {
+  const groups = collections(c), sorted = {};
+  for (const group of catalogGroups) {
+    sorted[group] = [...groups[group]].sort((a, b) => {
+      const x = collectionKey(group, a), y = collectionKey(group, b);
+      return x < y ? -1 : x > y ? 1 : 0;
+    });
+  }
+  return metadataJson({
+    storage: {
+      ...c.storage,
+      buckets: sorted.storageBuckets,
+      objects: sorted.storageObjects,
+    },
+    sites: { ...c.sites, objects: sorted.siteObjects, keys: sorted.siteKeys },
+  });
+}
+export function safeCatalogDiagnostic(value) {
+  if (
+    !value || catalogGroups.some((group) =>
+      !value[group] ||
+      ["before", "after", "added", "removed", "changed"].some((k) =>
+        !count(value[group][k]) || value[group][k] > 100000
+      )
+    )
+  ) return undefined;
+  return Object.fromEntries(
+    catalogGroups.map(
+      (group) => [
+        group,
+        Object.fromEntries(
+          ["before", "after", "added", "removed", "changed"].map(
+            (k) => [k, value[group][k]],
+          ),
+        ),
+      ],
+    ),
+  );
+}
+export function assertCatalogStable(before, after) {
+  // Catalogs are sets of named resources; provider property/list order is not a data change.
+  if (canonicalCatalog(before) === canonicalCatalog(after)) return;
+  const a = collections(before), b = collections(after), diagnostic = {};
+  for (const group of catalogGroups) {
+    const old = new Map(
+        a[group].map((v) => [collectionKey(group, v), metadataJson(v)]),
+      ),
+      current = new Map(
+        b[group].map((v) => [collectionKey(group, v), metadataJson(v)]),
+      );
+    diagnostic[group] = {
+      before: old.size,
+      after: current.size,
+      added: [...current.keys()].filter((k) => !old.has(k)).length,
+      removed: [...old.keys()].filter((k) => !current.has(k)).length,
+      changed: [...current].filter(([k, v]) =>
+        old.has(k) && old.get(k) !== v
+      ).length,
+    };
+  }
+  throw Object.assign(Error("source_catalog_changed"), {
+    safeCode: "source_catalog_changed",
+    catalogDiagnostic: safeCatalogDiagnostic(diagnostic),
+  });
+}
 const hash = (b) => createHash("sha256").update(b).digest("hex");
 export const sourceRecordId = (record) =>
   JSON.stringify([
@@ -307,10 +399,7 @@ function sourceReaders(
           }
         }
         const after = await catalog();
-        check(
-          JSON.stringify(before) === JSON.stringify(after),
-          "source_catalog_changed",
-        );
+        assertCatalogStable(before, after);
         for (const record of after.records.filter((r) => r.kind === "kv")) {
           check(
             await read(record) === hash(cached.get(sourceRecordId(record))),
@@ -345,10 +434,7 @@ function sourceReaders(
         if (record.kind === "kv") kvDigests.set(record.item.name, digest);
       }
       const after = await catalog();
-      check(
-        JSON.stringify(before) === JSON.stringify(after),
-        "source_catalog_changed",
-      );
+      assertCatalogStable(before, after);
       // KV catalogs do not prove value stability. Read every value again.
       for (const record of after.records.filter((r) => r.kind === "kv")) {
         check(

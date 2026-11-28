@@ -1,6 +1,6 @@
 {
   "format": "generic-backup-public-review-v1",
-  "createdAtUTC": "2026-11-28T01:44:11.238Z",
+  "createdAtUTC": "2026-11-28T02:40:39.325Z",
   "configurationIncluded": false,
   "credentialsIncluded": false,
   "applicationSourceIncluded": false,
@@ -175,8 +175,8 @@
     },
     {
       "path": "scripts/backup/production-candidate/operational-run.mjs",
-      "bytes": 1713,
-      "sha256": "bd84a9c7ff40dcf5fa5495e228c442bdbf0b474b64b78bc9ded03ace27fdfbce"
+      "bytes": 1841,
+      "sha256": "0c4be3c98f957b49a9c0764c60e274cd95ed65f129d3e159122f5b387527060f"
     },
     {
       "path": "scripts/backup/production-candidate/operational.mjs",
@@ -240,8 +240,8 @@
     },
     {
       "path": "scripts/backup/production-candidate/sources.mjs",
-      "bytes": 12168,
-      "sha256": "6475beda1c4f8708c3cb74453644c178dac0546f81ee8d8c2385832f9056073b"
+      "bytes": 14847,
+      "sha256": "b59a5664003c2fa08938a7a13f7e42dd529d6259c7d10560f57864718e2aaf19"
     },
     {
       "path": "scripts/backup/production-candidate/staging-complete-native.mjs",
@@ -472,6 +472,11 @@
       "path": "scripts/backup/production-candidate/test/source-failure-diagnostic.test.mjs",
       "bytes": 3365,
       "sha256": "ed6dc441507788c57c04d371173a36b8eb24b0922b2f679f8722fb89af6df28c"
+    },
+    {
+      "path": "scripts/backup/production-candidate/test/catalog-coherence.test.mjs",
+      "bytes": 4606,
+      "sha256": "3924ab595a5a1659163cb69945dea7ae595f1657998cdf2a1b3ecf4c02ef6328"
     }
   ],
   "reviewedBaseHead": "109ef0a95efe9316a7f242d0bc28a30dfdf1db29"
