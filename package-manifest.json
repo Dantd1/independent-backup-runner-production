@@ -200,8 +200,8 @@
     },
     {
       "path": "scripts/backup/production-candidate/policy.mjs",
-      "bytes": 9077,
-      "sha256": "b92f7c9fd7ec2d70c945bbf6199d4def66b2f825f7731d387d49c30ec912e7f8"
+      "bytes": 10395,
+      "sha256": "843343e6237a673fda9cba74265cf4e58474868deb8a536281c5a0799347090d"
     },
     {
       "path": "scripts/backup/production-candidate/production-complete-recovery.mjs",
@@ -477,7 +477,12 @@
       "path": "scripts/backup/production-candidate/test/catalog-coherence.test.mjs",
       "bytes": 4606,
       "sha256": "3924ab595a5a1659163cb69945dea7ae595f1657998cdf2a1b3ecf4c02ef6328"
+    },
+    {
+      "path": "scripts/backup/production-candidate/test/temporary-budget.test.mjs",
+      "bytes": 2525,
+      "sha256": "28247fa0dd4fd826ee1855fb2d946b998cc391206a2b3e385718e15ea6a11ed3"
     }
   ],
-  "reviewedBaseHead": "109ef0a95efe9316a7f242d0bc28a30dfdf1db29"
+  "reviewedBaseHead": "6d97ad02c41f64dbeb570803141a3b2d57cb6ae8"
 }

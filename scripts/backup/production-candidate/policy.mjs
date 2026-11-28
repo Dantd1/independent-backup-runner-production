@@ -162,6 +162,30 @@ export function validateBindings(contract, observed) {
   return true;
 }
 
+export function temporaryPaidBudgetValid(q, now = Date.now()) {
+  const b = q?.temporaryPaidBudget;
+  if (!b || !Number.isFinite(now)) return false;
+  const day = new Date(now).toISOString().slice(0, 10);
+  const expires = Date.parse(b.expiresAt);
+  const dayEnd = Date.parse(day + "T00:00:00Z") + 86400000;
+  return b.approved === true && b.quotaDayUTC === day &&
+    Number.isFinite(expires) && expires > now && expires <= dayEnd &&
+    typeof b.reference === "string" && b.reference.length > 0 &&
+    isCount(b.authorizedAdditionalBytes) && b.authorizedAdditionalBytes > 0 &&
+    b.authorizedAdditionalBytes <= 5000000000 &&
+    isCount(b.remainingAdditionalBytes) &&
+    b.remainingAdditionalBytes <= b.authorizedAdditionalBytes &&
+    isCount(q.downloadRemainingBytes) &&
+    q.downloadRemainingBytes <= b.remainingAdditionalBytes &&
+    Number.isFinite(b.maxCostUSD) && b.maxCostUSD > 0 && b.maxCostUSD <= 1 &&
+    Number.isFinite(b.costUsedUpperUSD) && b.costUsedUpperUSD >= 0 &&
+    b.costUsedUpperUSD + b.remainingAdditionalBytes / 1000000000 * 0.01 <=
+      b.maxCostUSD &&
+    q?.b2?.storageCapUSD === 0 &&
+    Number.isFinite(q.b2.downloadCapUSD) && q.b2.downloadCapUSD > 0 &&
+    q.b2.downloadCapUSD <= b.maxCostUSD;
+}
+
 export function capacityDecision(q, now = Date.now()) {
   const reasons = [];
   const fresh = (x) =>
@@ -187,7 +211,10 @@ export function capacityDecision(q, now = Date.now()) {
   if (!amounts.every((k) => isCount(q?.[k]))) {
     reasons.push("measured_capacity_required");
   }
-  if (q?.b2?.storageCapUSD !== 0 || q?.b2?.downloadCapUSD !== 0) {
+  const paidBudget = temporaryPaidBudgetValid(q, now);
+  if (
+    (q?.b2?.storageCapUSD !== 0 || q?.b2?.downloadCapUSD !== 0) && !paidBudget
+  ) {
     reasons.push("zero_spend_caps_required");
   }
   for (const kind of ["classB", "classC"]) {
@@ -238,7 +265,7 @@ export function capacityDecision(q, now = Date.now()) {
     allowed: reasons.length === 0,
     reasons,
     storageGuardBytes: 9000000000,
-    paidUsageAuthorized: false,
+    paidUsageAuthorized: paidBudget,
   };
 }
 
