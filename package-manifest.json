@@ -180,8 +180,8 @@
     },
     {
       "path": "scripts/backup/production-candidate/operational.mjs",
-      "bytes": 11643,
-      "sha256": "fb03f374c3b0232083cfde8d4d4de23af48c034dc581a6554f23bfffff25d2db"
+      "bytes": 12096,
+      "sha256": "c058b7a354c9b560c987e9565a0b8d00607a4beb9e309d6d0f49df825f1b54c5"
     },
     {
       "path": "scripts/backup/production-candidate/package-lock.json",
@@ -330,8 +330,8 @@
     },
     {
       "path": "scripts/backup/production-candidate/test/operational.test.mjs",
-      "bytes": 16893,
-      "sha256": "84bb9a771d9f57cdbe8154bb8de9e9f8d885a0b9ea548cdf697cb3e6c7af754f"
+      "bytes": 17471,
+      "sha256": "b7377584fe185f87f9a2e70ebd8ec30ab09b1cb8af92ab634d88cf3ca27672b0"
     },
     {
       "path": "scripts/backup/production-candidate/test/pilot.test.mjs",
@@ -484,5 +484,5 @@
       "sha256": "28247fa0dd4fd826ee1855fb2d946b998cc391206a2b3e385718e15ea6a11ed3"
     }
   ],
-  "reviewedBaseHead": "6d97ad02c41f64dbeb570803141a3b2d57cb6ae8"
+  "reviewedBaseHead": "dfa8557457e98c3854887531b0135273f53f66be"
 }

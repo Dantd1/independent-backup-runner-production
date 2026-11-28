@@ -448,6 +448,7 @@ test("executable restricted capture separates large context from manifest and re
         },
       }),
     });
+    assert.equal(result.status, "production_archive_captured");
     assert(closed);
     const cache = await openRecoveryCache(config, {
       directory: path.join(f.dir, "production-complete-cache"),

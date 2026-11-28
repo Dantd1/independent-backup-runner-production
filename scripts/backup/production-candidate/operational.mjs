@@ -339,6 +339,9 @@ export async function runProductionOperation(command, config, {
     }
     return {
       ...result,
+      ...(command === "capture"
+        ? { status: "production_archive_captured" }
+        : {}),
       ...(encryptedReceiptRef ? { encryptedReceiptRef } : {}),
       sourceUsage: runtime.sourceUsage?.(),
       destinationUsage: runtime.destination.usage?.(),
