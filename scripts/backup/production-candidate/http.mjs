@@ -8,6 +8,40 @@ import {
 export const requireSafe = (ok, code) => {
   if (!ok) throw Object.assign(Error(code), { safeCode: code });
 };
+const failureOperations = new Set([
+  "b2_authorize_account",
+  "b2_list_file_versions",
+  "b2_get_file_info",
+  "b2_get_upload_url",
+  "b2_update_file_retention",
+  "b2_download_file_by_id",
+  "b2_upload_file",
+  "b2_named_download",
+  "other_request",
+]);
+export function safeHttpDiagnostic(value) {
+  if (
+    !Number.isInteger(value?.status) || value.status < 100 ||
+    value.status > 599 || !failureOperations.has(value.operation)
+  ) return undefined;
+  return { status: value.status, operation: value.operation };
+}
+function failureOperation(url) {
+  try {
+    const u = new URL(url);
+    if (
+      u.protocol !== "https:" ||
+      !(/^(api\d*|f\d+|pod-[a-z0-9-]+)\.backblazeb2\.com$/.test(u.hostname) ||
+        /^pod-[a-z0-9-]+\.backblaze\.com$/.test(u.hostname))
+    ) return "other_request";
+    if (u.pathname.startsWith("/file/")) return "b2_named_download";
+    const operation = /^\/b2api\/v\d+\/([^/]+)(?:\/|$)/.exec(u.pathname)?.[1];
+    if (failureOperations.has(operation) && operation !== "other_request") {
+      return operation;
+    }
+  } catch { /* Never include untrusted URL details. */ }
+  return "other_request";
+}
 export function boundedHttp(
   { fetcher = fetch, maxRequests, maxBytes, timeoutMs = 15000 } = {},
 ) {
@@ -47,7 +81,7 @@ export function boundedHttp(
             }),
           ), { once: true })
       );
-      let responseTask;
+      let responseTask, rejectedResponse;
       try {
         responseTask = Promise.resolve().then(() =>
           fetcher(url, { ...options, redirect: "error", signal: abort.signal })
@@ -58,6 +92,17 @@ export function boundedHttp(
           }
         }, () => {});
         const response = await Promise.race([responseTask, deadline]);
+        if (
+          response instanceof Response &&
+          (!(response.ok || allowNotFound && response.status === 404) ||
+            response.redirected)
+        ) {
+          rejectedResponse = safeHttpDiagnostic({
+            status: response.status,
+            operation: failureOperation(url),
+          });
+          response.body?.cancel().catch(() => {});
+        }
         requireSafe(
           response instanceof Response &&
             (response.ok || allowNotFound && response.status === 404) &&
@@ -98,6 +143,7 @@ export function boundedHttp(
         reader?.cancel().catch(() => {});
         throw Object.assign(Error(e.safeCode || "http_transport_failed"), {
           safeCode: e.safeCode || "http_transport_failed",
+          httpDiagnostic: rejectedResponse,
         });
       } finally {
         clearTimeout(timer);
