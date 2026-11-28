@@ -1,6 +1,6 @@
 {
   "format": "generic-backup-public-review-v1",
-  "createdAtUTC": "2026-11-28T01:10:41.407Z",
+  "createdAtUTC": "2026-11-28T01:44:11.238Z",
   "configurationIncluded": false,
   "credentialsIncluded": false,
   "applicationSourceIncluded": false,
@@ -130,13 +130,13 @@
     },
     {
       "path": "scripts/backup/production-candidate/deployment/storage-runtime.mjs",
-      "bytes": 2500,
-      "sha256": "7871b80a9f70fc1b92453c9cfd8f5f89f9a5ce1d948d93375f08aa23f2e20cbe"
+      "bytes": 3185,
+      "sha256": "c502dbb8b1329697b52890db5f9343540fba6138822714522390dbe2add1b400"
     },
     {
       "path": "scripts/backup/production-candidate/exporters.mjs",
-      "bytes": 14528,
-      "sha256": "957604f763ac8a1d48104aa4ea6a187b9e0613991c3c95a5f435d2f367b9bb90"
+      "bytes": 16340,
+      "sha256": "ece5a4fe6b7c60deb6f77f0f8712f379923d36fce0c3fd321f4fe4555b6fa9af"
     },
     {
       "path": "scripts/backup/production-candidate/fixture.mjs",
@@ -240,8 +240,8 @@
     },
     {
       "path": "scripts/backup/production-candidate/sources.mjs",
-      "bytes": 11967,
-      "sha256": "02446912a585cbc7136f76676d64bee03915882d54076423e0fe6f64fc3331ff"
+      "bytes": 12168,
+      "sha256": "6475beda1c4f8708c3cb74453644c178dac0546f81ee8d8c2385832f9056073b"
     },
     {
       "path": "scripts/backup/production-candidate/staging-complete-native.mjs",
@@ -462,6 +462,16 @@
       "path": "scripts/backup/production-candidate/test/http-diagnostic.test.mjs",
       "bytes": 3085,
       "sha256": "5bf4068dd75847f4792204314afee0601b5df99f25985f76d7d982fdbab55d50"
+    },
+    {
+      "path": "scripts/backup/production-candidate/deployment/storage-request.mjs",
+      "bytes": 1142,
+      "sha256": "89b7d7aaa73893545959b338a2e880344e4b37e671cf7a5c4dda7ed3d1519cf8"
+    },
+    {
+      "path": "scripts/backup/production-candidate/test/source-failure-diagnostic.test.mjs",
+      "bytes": 3365,
+      "sha256": "ed6dc441507788c57c04d371173a36b8eb24b0922b2f679f8722fb89af6df28c"
     }
   ],
   "reviewedBaseHead": "109ef0a95efe9316a7f242d0bc28a30dfdf1db29"

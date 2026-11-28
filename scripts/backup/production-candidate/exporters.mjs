@@ -7,6 +7,53 @@ const check = (ok, code) => {
   if (!ok) throw Object.assign(Error(code), { safeCode: code });
 };
 const encoder = new TextEncoder();
+export function safeExportFailure(error, stage) {
+  const stages = [
+    "marker",
+    "catalog",
+    "object",
+    "object_body",
+    "runtime_init",
+    "request_normalization",
+  ];
+  const codes = [
+    "export_deadline",
+    "export_object_missing",
+    "export_object_limit",
+    "export_size_limit",
+    "export_body_missing",
+    "export_marker_denied",
+    "storage_marker_denied",
+    "export_catalog_limit",
+    "storage_download_failed",
+  ];
+  const states = [
+    "08000",
+    "08001",
+    "08003",
+    "08004",
+    "08006",
+    "08P01",
+    "28000",
+    "28P01",
+    "42501",
+    "53300",
+    "53400",
+    "57014",
+    "57P01",
+    "57P02",
+    "57P03",
+  ];
+  return {
+    stage: stages.includes(stage) ? stage : "other",
+    code: codes.includes(error?.safeCode) ? error.safeCode : "read_failed",
+    ...(states.includes(error?.code) ? { sqlstate: error.code } : {}),
+    ...(Number.isInteger(error?.upstreamStatus) &&
+        error.upstreamStatus >= 100 && error.upstreamStatus <= 599
+      ? { upstreamStatus: error.upstreamStatus }
+      : {}),
+  };
+}
 const nameSafe = (s) =>
   typeof s === "string" && s.length > 0 && s.length <= 4096 &&
   !/[\u0000-\u001f\\]/.test(s) && !s.split("/").some((p) =>
@@ -61,6 +108,7 @@ export function createReadExporter(
     maxCatalogBytes = 16 * 1024 * 1024,
     timeoutMs = 45000,
     now = () => Date.now(),
+    onReadFailure,
   } = {},
 ) {
   const contract = productionContract(config.anchors);
@@ -90,7 +138,7 @@ export function createReadExporter(
   const reply = (status, body) =>
     new Response(JSON.stringify(body), { status, headers });
   return async (request) => {
-    let activeBody;
+    let activeBody, diagnosticStage, diagnosticOperation;
     const abort = new AbortController(),
       timer = setTimeout(() => abort.abort(), timeoutMs);
     const deadline = new Promise((_, reject) =>
@@ -162,6 +210,8 @@ export function createReadExporter(
         (fields.includes("bucket") &&
           !/^[a-z0-9][a-z0-9_-]{0,99}$/.test(body.bucket))
       ) return reply(400, { error: "invalid_read_request" });
+      diagnosticOperation = operation;
+      diagnosticStage = "marker";
       const marker = await wait(source.verify({ signal: abort.signal }));
       check(
         marker?.environment === "production" && (kind === "storage"
@@ -174,11 +224,13 @@ export function createReadExporter(
         return reply(200, { ...marker, readOnly: true, keyId, expiresAt });
       }
       if (operation === "catalog" || operation === "sites.catalog") {
+        diagnosticStage = "catalog";
         const catalog = await wait(source.catalog({ signal: abort.signal }));
         const encoded = encoder.encode(JSON.stringify(catalog));
         check(encoded.byteLength <= maxCatalogBytes, "export_catalog_limit");
         return new Response(encoded, { headers });
       }
+      diagnosticStage = "object";
       const object = await wait(
         source.get(body, { signal: abort.signal, maxBytes: maxObjectBytes }),
       );
@@ -191,6 +243,7 @@ export function createReadExporter(
           "export_object_limit",
         );
       }
+      diagnosticStage = "object_body";
       const clear = await boundedBody(
         object.body,
         maxObjectBytes,
@@ -207,7 +260,15 @@ export function createReadExporter(
       } finally {
         clear.fill(0);
       }
-    } catch {
+    } catch (error) {
+      if (diagnosticStage && typeof onReadFailure === "function") {
+        try {
+          onReadFailure({
+            operation: diagnosticOperation,
+            ...safeExportFailure(error, diagnosticStage),
+          });
+        } catch { /* Diagnostics never change the response. */ }
+      }
       return reply(503, { error: "export_read_unavailable" });
     } finally {
       clearTimeout(timer);
@@ -296,7 +357,13 @@ export function createStorageExportSource(
           signal,
         },
       );
-      check(response.ok && !response.redirected, "storage_download_failed");
+      if (!response.ok || response.redirected) {
+        response.body?.cancel().catch(() => {});
+        throw Object.assign(Error("storage_download_failed"), {
+          safeCode: "storage_download_failed",
+          upstreamStatus: response.status,
+        });
+      }
       const length = response.headers.get("content-length");
       return {
         body: response.body,

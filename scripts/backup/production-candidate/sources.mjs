@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
+import { safeHttpDiagnostic } from "./http.mjs";
 import { productionContract, validateBindings } from "./policy.mjs";
 import { stagingArchiveTarget } from "./staging-target.mjs";
 
@@ -88,8 +89,11 @@ function sourceReaders(
     let response;
     try {
       response = await request({ source, operation, ...args });
-    } catch {
-      fail("source_transport_failed");
+    } catch (error) {
+      throw Object.assign(Error("source_transport_failed"), {
+        safeCode: "source_transport_failed",
+        httpDiagnostic: safeHttpDiagnostic(error.httpDiagnostic),
+      });
     }
     check(
       response instanceof Response && response.ok && !response.redirected,
