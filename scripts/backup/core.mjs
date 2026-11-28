@@ -391,7 +391,7 @@ export function validateDatabaseCa(value) {
 
 export function validateDatabaseUrl(value, projectRef) {
   requireSafe(
-    /^[a-z0-9]{20}$/.test(projectRef) && projectRef !== "pppppppppppppppppppp",
+    /^[a-z0-9]{20}$/.test(projectRef) && projectRef !== "ozryyalyaquujtfaudzi",
     "database_stage_required",
   );
   let url;

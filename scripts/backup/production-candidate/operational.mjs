@@ -25,11 +25,13 @@ export async function createProductionRuntime(
     limits,
     expiresAt,
     nativeFactory = createNativeDatabase,
+    recurringLease,
   },
 ) {
   const buffers = [];
-  let native, source, destination;
-  const deadlineFetch = (url, options = {}) => {
+  let native, source, destination, leaseTimer, leasePoll;
+  const deadlineFetch = async (url, options = {}) => {
+    if (recurringLease) await recurringLease.assertLive();
     const remaining = expiresAt - Date.now();
     check(
       Number.isFinite(remaining) && remaining > 0,
@@ -55,6 +57,31 @@ export async function createProductionRuntime(
     return value;
   };
   try {
+    if (recurringLease) {
+      await recurringLease.assertLive();
+      const abortRuntime = () => {
+        source?.close();
+        destination?.close();
+        void native?.close().catch(() => {});
+      };
+      leaseTimer = setTimeout(
+        abortRuntime,
+        Math.max(1, expiresAt - Date.now()),
+      );
+      let checking = false;
+      leasePoll = setInterval(async () => {
+        if (checking) return;
+        checking = true;
+        try {
+          await recurringLease.assertLive();
+        } catch {
+          clearInterval(leasePoll);
+          abortRuntime();
+        } finally {
+          checking = false;
+        }
+      }, 5000);
+    }
     source = createAuthenticatedReadTransport(config, {
       keys: {
         storage: secret("PRODUCTION_STORAGE_HMAC_HEX", true),
@@ -64,6 +91,7 @@ export async function createProductionRuntime(
       maxBytes: limits.sourceLimits.maxBytes,
       timeoutMs: 45000,
       fetcher: deadlineFetch,
+      operationId: recurringLease?.operationId,
     });
     destination = (command === "probe" ? createB2Reader : createB2Destination)(
       config,
@@ -99,12 +127,15 @@ export async function createProductionRuntime(
         dumpProfile: "legacy-v1",
       });
     }
+    if (recurringLease) await recurringLease.assertLive();
     return {
       native,
       request: source.request,
       destination,
       sourceUsage: source.usage,
       async close() {
+        clearTimeout(leaseTimer);
+        clearInterval(leasePoll);
         try {
           source?.close();
           destination?.close();
@@ -115,6 +146,8 @@ export async function createProductionRuntime(
       },
     };
   } catch (error) {
+    clearTimeout(leaseTimer);
+    clearInterval(leasePoll);
     try {
       source?.close();
       destination?.close();
@@ -133,19 +166,31 @@ export async function runProductionOperation(command, config, {
   env,
   now = Date.now(),
   runtimeFactory = createProductionRuntime,
+  recurringLease,
 } = {}) {
   check(
     ["plan", "probe", "seed", "capture"].includes(command),
     "production_operation_rejected",
   );
+  if (command !== "plan" && config.quota?.recurringMonthlyBudget) {
+    check(
+      recurringLease?.operationId ===
+          config.quota.recurringMonthlyBudget.operationId &&
+        typeof recurringLease.assertLive === "function",
+      "monthly_budget_live_authority_required",
+    );
+    await recurringLease.assertLive();
+  }
   const preflight = preflightCandidate(config, now);
   if (command === "plan") {
     return { ...preflight, executableEntry: true, productionChanged: false };
   }
-  check(
-    preflight.status === "preparation_contract_verified",
-    "production_operation_preflight_rejected",
-  );
+  if (preflight.status !== "preparation_contract_verified") {
+    throw Object.assign(Error("production_operation_preflight_rejected"), {
+      safeCode: "production_operation_preflight_rejected",
+      preflightReasons: preflight.blocked,
+    });
+  }
   const contract = productionContract(config.anchors);
   validateBindings(contract, config.observed);
   if (command === "seed" || command === "capture") {
@@ -194,6 +239,7 @@ export async function runProductionOperation(command, config, {
       env,
       limits,
       expiresAt: Date.parse(approval.expiresAt),
+      recurringLease,
     });
     if (command === "probe") {
       const metas = [];

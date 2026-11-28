@@ -15,7 +15,7 @@ const fields = [
 ];
 const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
 export function productionSitesOrigin(production) {
-  const value = production?.sitesOrigin ?? "https://sites.example.invalid";
+  const value = production?.sitesOrigin ?? "https://xfindersites.fun";
   let url;
   try {
     url = new URL(value);
@@ -186,6 +186,24 @@ export function temporaryPaidBudgetValid(q, now = Date.now()) {
     q.b2.downloadCapUSD <= b.maxCostUSD;
 }
 
+export function recurringMonthlyBudgetValid(q, now = Date.now()) {
+  const grant = q?.recurringMonthlyBudget,
+    expires = Date.parse(grant?.expiresAt);
+  return Number.isFinite(now) && grant?.issuer === "shared-backup-ledger-v1" &&
+    grant.monthUTC === new Date(now).toISOString().slice(0, 7) &&
+    /^[a-z0-9-]{1,100}$/.test(grant.operationId || "") && expires > now &&
+    expires - now <= 25 * 60000 &&
+    Number.isSafeInteger(grant.authorizedDownloadBytes) &&
+    grant.authorizedDownloadBytes > 0 &&
+    Number.isSafeInteger(grant.projectedUpperMicroUSD) &&
+    grant.projectedUpperMicroUSD >= 0 &&
+    grant.projectedUpperMicroUSD <= 4500000 &&
+    Number.isSafeInteger(q.downloadRemainingBytes) &&
+    q.downloadRemainingBytes <= grant.authorizedDownloadBytes &&
+    q.b2?.storageCapUSD === 0 && Number.isFinite(q.b2.downloadCapUSD) &&
+    q.b2.downloadCapUSD >= 0 && q.b2.downloadCapUSD <= 0.1;
+}
+
 export function capacityDecision(q, now = Date.now()) {
   const reasons = [];
   const fresh = (x) =>
@@ -211,7 +229,8 @@ export function capacityDecision(q, now = Date.now()) {
   if (!amounts.every((k) => isCount(q?.[k]))) {
     reasons.push("measured_capacity_required");
   }
-  const paidBudget = temporaryPaidBudgetValid(q, now);
+  const paidBudget = temporaryPaidBudgetValid(q, now) ||
+    recurringMonthlyBudgetValid(q, now);
   if (
     (q?.b2?.storageCapUSD !== 0 || q?.b2?.downloadCapUSD !== 0) && !paidBudget
   ) {

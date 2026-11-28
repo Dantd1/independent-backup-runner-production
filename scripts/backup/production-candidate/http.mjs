@@ -52,6 +52,7 @@ export function boundedHttp(
     "http_limits_required",
   );
   let requests = 0, bytes = 0, closed = false;
+  const activeAborts = new Set();
   return {
     async request(
       url,
@@ -70,6 +71,7 @@ export function boundedHttp(
       requests++;
       const abort = new AbortController(),
         timer = setTimeout(() => abort.abort(), timeoutMs);
+      activeAborts.add(abort);
       const chunks = [];
       let reader;
       // Race even an injected transport that ignores abort; late responses are cancelled.
@@ -146,6 +148,7 @@ export function boundedHttp(
           httpDiagnostic: rejectedResponse,
         });
       } finally {
+        activeAborts.delete(abort);
         clearTimeout(timer);
         for (const chunk of chunks) chunk.fill(0);
         reader?.releaseLock();
@@ -154,13 +157,21 @@ export function boundedHttp(
     usage: () => ({ requests, bytes }),
     close: () => {
       closed = true;
+      for (const abort of activeAborts) abort.abort();
     },
   };
 }
 export function createAuthenticatedReadTransport(
   config,
-  { keys, fetcher, maxRequests, maxBytes, timeoutMs, now = () => Date.now() } =
-    {},
+  {
+    keys,
+    fetcher,
+    maxRequests,
+    maxBytes,
+    timeoutMs,
+    operationId,
+    now = () => Date.now(),
+  } = {},
 ) {
   const contract = productionContract(config.anchors);
   validateBindings(contract, config.observed);
@@ -221,8 +232,9 @@ export function createAuthenticatedReadTransport(
           : {}),
         "x-backup-key-id": observed.credentials[source].issuerId,
         "x-backup-time": timestamp,
+        ...(operationId ? { "x-backup-operation-id": operationId } : {}),
         "x-backup-signature": createHmac("sha256", secrets[source]).update(
-          timestamp + "\n" + body,
+          timestamp + "\n" + body + (operationId ? "\n" + operationId : ""),
         ).digest("hex"),
       };
       const result = await http.request(endpoints[source], {

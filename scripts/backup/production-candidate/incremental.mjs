@@ -54,7 +54,8 @@ export async function captureIncrementalArchive(
     writer,
     sealed = false,
     forecast,
-    plan;
+    plan,
+    databaseTables;
   try {
     await withDatabaseSnapshot(config, {
       sql: native.sql,
@@ -62,6 +63,7 @@ export async function captureIncrementalArchive(
       maxDumpBytes,
       contextReader: native.contextReader,
     }, (bytes, metadata) => {
+      databaseTables = metadata.counts?.length;
       database = Buffer.from(bytes);
       if (metadata.dumpProfile === "restricted-v1") {
         databaseContext = Buffer.from(JSON.stringify(metadata));
@@ -187,6 +189,12 @@ export async function captureIncrementalArchive(
       ...result,
       capturedAt: dbDescriptor.metadata.capturedAt,
       sourceUsage: sourceProof,
+      essentialData: {
+        databaseCapturedAt: dbDescriptor.metadata.capturedAt,
+        filesCapturedAt: new Date(now).toISOString(),
+        tables: databaseTables ?? null,
+        files: sourceProof.records,
+      },
       forecast,
       globalSnapshotCertified: false,
       scheduleEnabled: false,

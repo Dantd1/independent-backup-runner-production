@@ -4,13 +4,13 @@ import { assertMetadataOnly } from "./policy.mjs";
 
 // Explicit staging-only qualification; never remap staging into productionContract.
 export const STAGING_REHEARSAL = Object.freeze({
-  projectRef: "ssssssssssssssssssss",
-  accountId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  r2Bucket: "synthetic-sites-staging",
-  kvNamespace: "cccccccccccccccccccccccccccccccc",
+  projectRef: "qlwmpfdvctjutstrfloo",
+  accountId: "251e823769fb08170ddc30eacefa2b6c",
+  r2Bucket: "xfinder-sites-staging",
+  kvNamespace: "a9b18e99073848d0b3c79bc60ab0cfe0",
   worker: "xfinder-backup-export-staging",
   storageEndpoint:
-    "https://ssssssssssssssssssss.supabase.co/functions/v1/staging-backup-export",
+    "https://qlwmpfdvctjutstrfloo.supabase.co/functions/v1/staging-backup-export",
   sitesEndpoint:
     "https://xfinder-backup-export-staging.daniel-251.workers.dev/",
 });

@@ -97,7 +97,7 @@ export async function createStagingNativeDatabase(metadata, options = {}) {
   assertMetadataOnly(metadata);
   requireSafe(
     metadata?.environment === "staging" &&
-      metadata.projectRef === "ssssssssssssssssssss" &&
+      metadata.projectRef === "qlwmpfdvctjutstrfloo" &&
       /^xfinder_db_bak_stg_\d{8}_[a-f0-9]{8}$/.test(metadata.role || ""),
     "native_staging_target_rejected",
   );

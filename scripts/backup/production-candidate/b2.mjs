@@ -7,6 +7,7 @@ import {
 import { boundedHttp, requireSafe } from "./http.mjs";
 import { stagingArchiveTarget } from "./staging-target.mjs";
 import { storagePartitionCap } from "../account-partitions.mjs";
+import { assessProductionBackupHealth } from "./recurring-readiness.mjs";
 function providerUrl(value) {
   let u;
   try {
@@ -185,6 +186,7 @@ function destinationClient(
     ],
     maxKeyExpiry = Infinity,
     credentialPrefix = p.prefix,
+    allowHealthJson = false,
   } = {},
 ) {
   const http = boundedHttp({ fetcher, maxRequests, maxBytes, timeoutMs });
@@ -362,8 +364,11 @@ function destinationClient(
         stored += bytes.length;
       }
       requireSafe(
-        name.endsWith(".age") && Buffer.isBuffer(bytes) &&
-          bytes.subarray(0, 22).toString("ascii") === "age-encryption.org/v1\n",
+        Buffer.isBuffer(bytes) && ((name.endsWith(".age") &&
+          bytes.subarray(0, 22).toString("ascii") ===
+            "age-encryption.org/v1\n") ||
+          (allowHealthJson && name === p.prefix + "success.json" &&
+            bytes.length <= 65536)),
         "b2_ciphertext_required",
       );
       requireSafe(
@@ -487,6 +492,29 @@ function destinationClient(
       );
       return ref;
     },
+    async listRecoveryReceipts() {
+      const prefix = p.prefix + "receipts/";
+      const result = await native("Reader", "b2_list_file_versions", {
+        bucketId: p.b2BucketId,
+        prefix,
+        maxFileCount: 100,
+      });
+      requireSafe(
+        Array.isArray(result.files) && result.files.length <= 100 &&
+          !result.nextFileName,
+        "b2_receipt_listing_incomplete",
+      );
+      return result.files.filter((f) => f.action === "upload").map((f) => {
+        nameAllowed(f.fileName);
+        requireSafe(
+          f.fileName.startsWith(prefix) && typeof f.fileId === "string" &&
+            f.fileId.length > 0 && Number.isSafeInteger(f.contentLength) &&
+            f.contentLength > 0 && f.contentLength <= 65536,
+          "b2_receipt_listing_rejected",
+        );
+        return { name: f.fileName, fileId: f.fileId, size: f.contentLength };
+      });
+    },
     async getVersion(ref, limit) {
       nameAllowed(ref?.name);
       requireSafe(
@@ -569,7 +597,110 @@ export function createB2Reader(config, options) {
     usage: client.usage,
     close: client.close,
     inspect: client.inspect,
+    listRecoveryReceipts: client.listRecoveryReceipts,
     getVersion: client.getVersion,
     verifyRetentionVersion: client.verifyRetentionVersion,
+  });
+}
+
+// Health-only reader cannot address a dump, receipt, encrypted input or vault.
+export function createB2ProductionHealthReader(config, metadata, options = {}) {
+  const contract = productionContract(config.anchors);
+  validateBindings(contract, config.observed);
+  const clock = options.now ?? Date.now, at = clock();
+  requireSafe(
+    typeof metadata?.readerId === "string" && metadata.readerId.length > 0 &&
+      Number.isSafeInteger(metadata.expiresAt) && metadata.expiresAt > at &&
+      metadata.expiresAt <= at + 90 * 86400000,
+    "health_reader_metadata_required",
+  );
+  const target = {
+    ...contract.production,
+    prefix: contract.production.prefix + "health/",
+  };
+  const client = destinationClient(
+    target,
+    { credentials: { destinationReader: { issuerId: metadata.readerId } } },
+    config.quota,
+    {
+      ...options,
+      readOnly: true,
+      maxRequests: 8,
+      maxBytes: 131072,
+      maxUploadBytes: 1,
+    },
+    {
+      readerCapabilities: ["readFiles"],
+      credentialPrefix: target.prefix,
+      maxKeyExpiry: metadata.expiresAt,
+    },
+  );
+  return Object.freeze({
+    async readHealth() {
+      const bytes = await client.get(target.prefix + "success.json", 65536);
+      try {
+        return JSON.parse(bytes.toString());
+      } finally {
+        bytes.fill(0);
+      }
+    },
+    usage: client.usage,
+    close: client.close,
+  });
+}
+
+export function createB2HealthPublisherDestination(config, options = {}) {
+  const contract = productionContract(config.anchors);
+  validateBindings(contract, config.observed);
+  const p = contract.production,
+    target = { ...p, prefix: p.prefix + "health/" };
+  const client = destinationClient(target, config.observed, config.quota, {
+    ...options,
+    storageCapBytes: config.quota.accountPartitions
+      ? storagePartitionCap(config.quota.accountPartitions, p.b2Name)
+      : undefined,
+  }, { credentialPrefix: p.prefix, allowHealthJson: true });
+  return Object.freeze({
+    async putHealth(health, until) {
+      const fields = [
+        "format",
+        "environment",
+        "projectRef",
+        "operationId",
+        "complete",
+        "exportersClosed",
+        "completedAt",
+        "databaseCapturedAt",
+        "filesCapturedAt",
+        "tables",
+        "files",
+        "fullServiceRpoRtoCertified",
+      ];
+      requireSafe(
+        health?.format === "xfinder-production-backup-health-v1" &&
+          health.environment === "production" &&
+          health.projectRef === p.projectRef && health.complete === true &&
+          health.exportersClosed === true &&
+          health.fullServiceRpoRtoCertified === false &&
+          Object.keys(health).length === fields.length &&
+          Object.keys(health).every((k) => fields.includes(k)),
+        "health_metadata_only_required",
+      );
+      assessProductionBackupHealth(
+        health,
+        (options.now ?? Date.now)(),
+        p.projectRef,
+      );
+      const bytes = Buffer.from(JSON.stringify(health));
+      try {
+        return await client.put(target.prefix + "success.json", bytes, until);
+      } finally {
+        bytes.fill(0);
+      }
+    },
+    verifyRetentionVersion: client.verifyRetentionVersion,
+    getVersion: client.getVersion,
+    usage: client.usage,
+    close: client.close,
   });
 }
