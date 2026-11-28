@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { Buffer } from "node:buffer";
 import { productionContract, validateBindings } from "./policy.mjs";
 import { stagingArchiveTarget } from "./staging-target.mjs";
 
@@ -59,10 +60,21 @@ export function createStagingCompleteSourceReaders(
 function sourceReaders(
   p,
   observed,
-  { request, maxRequests, maxBytes, maxObjectBytes, now = () => Date.now() } =
-    {},
+  {
+    request,
+    maxRequests,
+    maxBytes,
+    maxObjectBytes,
+    readConcurrency = 1,
+    now = () => Date.now(),
+  } = {},
 ) {
   check(typeof request === "function", "explicit_read_transport_required");
+  check(
+    Number.isInteger(readConcurrency) && readConcurrency >= 1 &&
+      readConcurrency <= 2,
+    "source_concurrency_rejected",
+  );
   check(
     [maxRequests, maxBytes, maxObjectBytes].every(count) && maxRequests > 0 &&
       maxObjectBytes > 0 && maxObjectBytes <= maxBytes,
@@ -186,7 +198,7 @@ function sourceReaders(
     }
     return { storage, sites, records };
   }
-  async function read(record, consume) {
+  async function readBytes(record) {
     const { kind, item } = record;
     const result = await call(
       kind === "storage" ? "storage" : "sites",
@@ -202,11 +214,20 @@ function sourceReaders(
             result.etag === item.etag,
         "source_object_changed",
       );
-      const digest = hash(result.bytes);
-      if (consume) await consume(result.bytes, structuredClone(record));
+      return result.bytes;
+    } catch (error) {
+      result.bytes.fill(0);
+      throw error;
+    }
+  }
+  async function read(record, consume) {
+    const bytes = await readBytes(record);
+    try {
+      const digest = hash(bytes);
+      if (consume) await consume(bytes, structuredClone(record));
       return digest;
     } finally {
-      result.bytes.fill(0);
+      bytes.fill(0);
     }
   }
   return Object.freeze({
@@ -245,11 +266,41 @@ function sourceReaders(
         for (const id of selected) {
           check(index.has(id) && !seen.has(id), "source_selection_invalid");
           seen.add(id);
-          const descriptor = index.get(id);
-          if (descriptor.metadata.kind === "kv") {
-            await consume(cached.get(id), structuredClone(descriptor));
-          } else {await read(descriptor.metadata, (bytes) =>
-              consume(bytes, structuredClone(descriptor)));}
+        }
+        // Fetch at most two objects, then consume in manifest order. Settle
+        // every read before failure/cleanup so no task can append after abort.
+        for (
+          let offset = 0;
+          offset < selected.length;
+          offset += readConcurrency
+        ) {
+          const group = selected.slice(offset, offset + readConcurrency).map(
+            (id) => index.get(id),
+          );
+          const results = await Promise.allSettled(
+            group.map((descriptor) =>
+              descriptor.metadata.kind === "kv"
+                ? Promise.resolve(null)
+                : readBytes(descriptor.metadata)
+            ),
+          );
+          try {
+            const failed = results.find((r) => r.status === "rejected");
+            if (failed) throw failed.reason;
+            for (let i = 0; i < group.length; i++) {
+              const descriptor = group[i];
+              await consume(
+                descriptor.metadata.kind === "kv"
+                  ? cached.get(descriptor.id)
+                  : results[i].value,
+                structuredClone(descriptor),
+              );
+            }
+          } finally {
+            for (const result of results) {
+              if (result.status === "fulfilled") result.value?.fill(0);
+            }
+          }
         }
         const after = await catalog();
         check(

@@ -1,11 +1,11 @@
 {
   "format": "generic-backup-public-review-v1",
-  "createdAtUTC": "2026-11-27T17:55:20.839Z",
+  "createdAtUTC": "2026-11-28T00:03:15.710Z",
   "configurationIncluded": false,
   "credentialsIncluded": false,
   "applicationSourceIncluded": false,
   "backupDataIncluded": false,
-  "publicPublicationAuthorized": false,
+  "publicPublicationAuthorized": true,
   "staticGuardExamplesProjected": true,
   "files": [
     {
@@ -145,8 +145,8 @@
     },
     {
       "path": "scripts/backup/production-candidate/http.mjs",
-      "bytes": 6261,
-      "sha256": "c40a19811c62a639a8f25718cf7a96211a779ded6cdebcaa21e49a1f80f9c790"
+      "bytes": 6931,
+      "sha256": "447f850fdfbd4ec107d81b44e8a958f7a3f918479f527606a8a06593ac882c69"
     },
     {
       "path": "scripts/backup/production-candidate/incremental.mjs",
@@ -240,8 +240,8 @@
     },
     {
       "path": "scripts/backup/production-candidate/sources.mjs",
-      "bytes": 10552,
-      "sha256": "778bc52c6464fe892f7f0ac456a6e1b3b68ef411ea18ff15e81c7b94620bc3ff"
+      "bytes": 11967,
+      "sha256": "02446912a585cbc7136f76676d64bee03915882d54076423e0fe6f64fc3331ff"
     },
     {
       "path": "scripts/backup/production-candidate/staging-complete-native.mjs",
@@ -452,6 +452,12 @@
       "path": "targets.example.json",
       "bytes": 556,
       "sha256": "03463b3f299fe68a8770c5e13547d3551aeed38cde7ab4850b51dfac1dd93a7e"
+    },
+    {
+      "path": "scripts/backup/production-candidate/test/regional-prefetch.test.mjs",
+      "bytes": 5995,
+      "sha256": "229898668340793b97b103afba97acabddbc29ff1531f90b96161b136e0701cf"
     }
-  ]
+  ],
+  "reviewedBaseHead": "109ef0a95efe9316a7f242d0bc28a30dfdf1db29"
 }

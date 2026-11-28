@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { Buffer } from "node:buffer";
 import {
   productionContract,
   productionSitesOrigin,
@@ -118,6 +119,13 @@ export function createAuthenticatedReadTransport(
   const contract = productionContract(config.anchors);
   validateBindings(contract, config.observed);
   const observed = structuredClone(config.observed);
+  // Keep database-heavy reads near this project's database, without changing
+  // the authenticated endpoint or granting the Sites transport a routing header.
+  const storageRegion = observed.storageRegion;
+  requireSafe(
+    storageRegion === undefined || storageRegion === "sa-east-1",
+    "storage_region_not_reviewed",
+  );
   const http = boundedHttp({ fetcher, maxRequests, maxBytes, timeoutMs });
   const secrets = {};
   for (const source of ["storage", "sites"]) {
@@ -162,6 +170,9 @@ export function createAuthenticatedReadTransport(
         timestamp = String(now());
       const headers = {
         "content-type": "application/json",
+        ...(source === "storage" && storageRegion
+          ? { "x-region": storageRegion }
+          : {}),
         "x-backup-key-id": observed.credentials[source].issuerId,
         "x-backup-time": timestamp,
         "x-backup-signature": createHmac("sha256", secrets[source]).update(
@@ -174,6 +185,11 @@ export function createAuthenticatedReadTransport(
         body,
       });
       try {
+        requireSafe(
+          source !== "storage" || !storageRegion ||
+            result.headers.get("x-sb-edge-region") === storageRegion,
+          "storage_region_not_honored",
+        );
         return new Response(result.bytes, {
           headers: {
             "content-type": result.headers.get("content-type") ||
