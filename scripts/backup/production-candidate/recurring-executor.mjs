@@ -75,6 +75,12 @@ export async function runRecurringProductionCapture(
     "recurring_dependencies_required",
   );
   let at = now();
+  // Reject incomplete commissioning metadata before claiming a lease/reservation.
+  const retainUntil = Date.parse(execution.retainUntil);
+  check(
+    retainUntil > at && retainUntil <= at + 31 * 86400000,
+    "production_retention_window_rejected",
+  );
   const maxDestinationBytes = execution.limits.maxDestinationBytes;
   const claim = await coordinator.call("/claim", {
     operationId,
