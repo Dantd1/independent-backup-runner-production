@@ -341,7 +341,7 @@ test("exporter refuses write operations, invalid paths, origin, stale signature 
     assert.equal(
       (await deny(
         new Request(
-          "https://sites.example.invalid/internal/production-backup-export",
+          "https://xfindersites.fun/internal/production-backup-export",
           {
             method: "POST",
             headers: { origin: "https://example.test" },

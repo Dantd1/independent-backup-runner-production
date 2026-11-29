@@ -29,7 +29,7 @@ export async function restoreDatabase(
   requireSafe(
     context?.format === "xfinder-postgres-context-v1" &&
       context.environment === "staging" &&
-      context.projectRef === "ssssssssssssssssssss" &&
+      context.projectRef === "qlwmpfdvctjutstrfloo" &&
       context.counts?.length > 0 && context.roles?.length > 0 &&
       Buffer.from(dump.subarray(0, 5)).toString() === "PGDMP",
     "restore_scope_denied",
@@ -60,6 +60,13 @@ export async function restoreProductionDatabase(
 }
 
 async function restoreIsolatedDatabase(dump, context, progress, options) {
+  const databaseImage = options.databaseImage ?? DATABASE_IMAGE;
+  requireSafe(
+    [DATABASE_IMAGE, "public.ecr.aws/supabase/postgres:17.6.1.084"].includes(
+      databaseImage,
+    ),
+    "restore_image_denied",
+  );
   requireSafe(
     context.dumpProfile === undefined ||
       (context.dumpProfile === "restricted-v1" &&
@@ -126,7 +133,7 @@ async function restoreIsolatedDatabase(dump, context, progress, options) {
         (!process.env.DOCKER_HOST || localEndpoint(process.env.DOCKER_HOST)),
       "restore_remote_docker_denied",
     );
-    command(["image", "inspect", DATABASE_IMAGE]);
+    command(["image", "inspect", databaseImage]);
     command([
       "run",
       "--pull=never",
@@ -144,7 +151,7 @@ async function restoreIsolatedDatabase(dump, context, progress, options) {
       "postgres",
       "--entrypoint",
       "bash",
-      DATABASE_IMAGE,
+      databaseImage,
       "-lc",
       "initdb -D /tmp/data --username=postgres --auth-local=trust --auth-host=reject >/tmp/init.log && exec postgres -D /tmp/data -c listen_addresses='" +
       (options.allowLoopbackServices === true && options.verifyRestored
@@ -252,12 +259,39 @@ async function restoreIsolatedDatabase(dump, context, progress, options) {
       ).join("\n"),
     );
     progress("verify_catalog_and_rows");
-    const actual = JSON.parse(
+    let actual = JSON.parse(
       target(
         "set search_path=pg_catalog;set extra_float_digits=3;" +
           DATABASE_CATALOG_SQL,
       ),
     );
+    // A bounded local investigation may repair the disposable target, but must
+    // rerun the complete catalog comparison before any application checks.
+    if (
+      JSON.stringify(actual.extensions) !==
+        JSON.stringify(context.catalog.extensions) &&
+      typeof options.onExtensionMismatch === "function"
+    ) {
+      requireSafe(
+        await options.onExtensionMismatch({
+          container: name,
+          expected: structuredClone(context.catalog.extensions),
+          actual: structuredClone(actual.extensions),
+        }) === "recheck",
+        "restore_extension_investigation_not_resumed",
+      );
+      target(
+        context.extensionFunctions.map((f) =>
+          `alter function ${quote(f.nspname)}.${
+            quote(f.proname)
+          }(${f.arguments}) owner to ${quote(f.owner)};`
+        ).join("\n"),
+      );
+      actual = JSON.parse(target(
+        "set search_path=pg_catalog;set extra_float_digits=3;" +
+          DATABASE_CATALOG_SQL,
+      ));
+    }
     let reparsed = 0;
     for (const row of context.catalog.constraints) {
       const other = actual.constraints.find((r) =>

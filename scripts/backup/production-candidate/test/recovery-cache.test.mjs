@@ -114,6 +114,40 @@ async function setup(run) {
   }
 }
 
+test("paid recovery requires current explicit budget and preserves ciphertext verification", () =>
+  setup(async (x) => {
+    const snapshot = await x.capture(), cache = await x.cache();
+    const win = x.window(), quota = x.m.config().quota;
+    win.zeroSpendCapsVerified = false;
+    quota.b2.downloadCapUSD = 0.1;
+    quota.downloadRemainingBytes = win.maxBytesForDay;
+    const day = new Date(x.m.clock).toISOString().slice(0, 10);
+    quota.temporaryPaidBudget = {
+      approved: true,
+      quotaDayUTC: day,
+      expiresAt: new Date(Date.parse(day + "T00:00:00Z") + DAY).toISOString(),
+      reference: "synthetic explicit paid recovery",
+      maxCostUSD: 1,
+      authorizedAdditionalBytes: 5000000000,
+      remainingAdditionalBytes: 5000000000,
+      costUsedUpperUSD: 0,
+    };
+    win.paidQuota = quota;
+    const before = x.f.state.requests;
+    await assert.rejects(
+      x.prepare(snapshot, cache, {
+        ...win,
+        paidQuota: { ...quota, downloadRemainingBytes: win.maxBytesForDay - 1 },
+      }),
+      /recovery_window_not_current/,
+    );
+    assert.equal(x.f.state.requests, before);
+    const result = await x.prepare(snapshot, cache, win);
+    assert.equal(result.status, "batch_recovery_cache_ready");
+    assert.ok(result.packsVerified > 0);
+    assert.equal(result.applicationRestorePerformed, false);
+  }));
+
 test("encrypted windows resume after restart and switch to a fresh complete snapshot without redownloading files", () =>
   setup(async (x) => {
     const old = await x.capture(), c = await x.cache();

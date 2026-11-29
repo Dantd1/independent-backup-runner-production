@@ -1,9 +1,14 @@
 import { createReadExporter, createSitesExportSource } from "../exporters.mjs";
 import { productionContract } from "../policy.mjs";
+import { createLeaseAuthorizer } from "../lease-authorizer.mjs";
 
 export default {
   async fetch(request, env) {
-    if (env.BACKUP_EXPORT_ENABLED !== "true") {
+    const recurring = env.BACKUP_RECURRING_ENABLED === "true";
+    if (
+      (env.BACKUP_EXPORT_ENABLED !== "true" && !recurring) ||
+      (recurring && env.BACKUP_EXPORT_ENABLED === "true")
+    ) {
       return new Response("Backup exporter disabled", { status: 503 });
     }
     let key;
@@ -28,6 +33,10 @@ export default {
         key,
         expiresAt: env.BACKUP_EXPORT_EXPIRES_AT,
         source,
+        includeConfigurationMetadata: true,
+        authorizeLease: recurring
+          ? createLeaseAuthorizer(config, env, "sites")
+          : undefined,
       })(request);
     } catch {
       return Response.json({ error: "backup_export_unavailable" }, {

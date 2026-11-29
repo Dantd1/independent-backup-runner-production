@@ -15,8 +15,8 @@ function setup(change = () => {}, limits = {}, staging = false) {
     cfAccount: stage.accountId,
     r2Bucket: stage.r2Bucket,
     kvNamespace: stage.kvNamespace,
-    b2Name: "xfinder-backup-staging-20000101",
-    b2BucketId: "000000000000000000000000",
+    b2Name: "xfinder-backup-staging-20261120",
+    b2BucketId: "06ceb12620a1fa94a11f0e15",
     prefix:
       "staging/candidate-integrated-v1/11111111-1111-4111-8111-111111111111/",
   };

@@ -59,7 +59,7 @@ async function fixture(run) {
       etag: '"v1"',
     }],
     r2: [{ key: "fixture.jpg", size: bytes.length, etag: '"v1"' }],
-    kv: [{ name: "host:synthetic-staging.sites.example.invalid" }],
+    kv: [{ name: "host:synthetic-staging.xfindersites.fun" }],
   };
   const keys = {
     storage: { keyId: "synthetic-storage", secret: Buffer.alloc(32, 1) },
@@ -517,7 +517,7 @@ test("staging source adapters allow only fixed read operations and target entrie
     assert.throws(
       () =>
         createB2StagingRehearsalDestination(
-          { ...target, projectRef: "pppppppppppppppppppp" },
+          { ...target, projectRef: "ozryyalyaquujtfaudzi" },
           metadata,
           {},
         ),

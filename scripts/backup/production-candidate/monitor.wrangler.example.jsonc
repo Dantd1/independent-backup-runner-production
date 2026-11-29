@@ -1,0 +1,29 @@
+{
+  "name": "xfinder-backup-monitor-production-review",
+  "main": "monitor-worker.mjs",
+  "compatibility_date": "2026-08-20",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": false,
+  "triggers": { "crons": [] },
+  "vars": {
+    "MONITOR_ENABLED": "false",
+    "ALERTS_ENABLED": "false",
+    "MONITOR_MANUAL_ENABLED": "false",
+    "MONITOR_TEST_ENABLED": "false",
+    "BACKUP_COMMISSIONING_ID": "",
+    "BACKUP_COMMISSIONING_EXPIRES_AT": ""
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "MONITOR_DELIVERY", "class_name": "BackupMonitorState" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BackupMonitorState"] }],
+  "send_email": [
+    {
+      "name": "BACKUP_ALERT_EMAIL",
+      "destination_address": "abuse@xfindersites.fun",
+      "allowed_sender_addresses": ["monitor@xfindersites.fun"]
+    }
+  ]
+}

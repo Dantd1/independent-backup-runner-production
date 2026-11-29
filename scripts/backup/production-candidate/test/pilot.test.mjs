@@ -95,7 +95,7 @@ test("pilot rejects stale balances, production targets, oversized validity and c
       const change of [
         (t) => t.environment = "production",
         (t) => t.prefix = "staging/",
-        (t) => t.b2Name = "synthetic-backup-production",
+        (t) => t.b2Name = "xfinder-backup-production",
         (t) => t.readerId = t.writerId,
         (t) => t.observedAt = new Date(f.now - 1800001).toISOString(),
         (t) => t.expiresAt++,

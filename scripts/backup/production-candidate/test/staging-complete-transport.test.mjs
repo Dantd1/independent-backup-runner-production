@@ -82,8 +82,8 @@ function fixture({ change = () => {}, limits = {}, fail = false } = {}) {
     cfAccount: s.accountId,
     r2Bucket: s.r2Bucket,
     kvNamespace: s.kvNamespace,
-    b2Name: "xfinder-backup-staging-20000101",
-    b2BucketId: "000000000000000000000000",
+    b2Name: "xfinder-backup-staging-20261120",
+    b2BucketId: "06ceb12620a1fa94a11f0e15",
     prefix:
       "staging/candidate-integrated-v1/11111111-1111-4111-8111-111111111111/",
   };

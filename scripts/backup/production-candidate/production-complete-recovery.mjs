@@ -135,7 +135,11 @@ export async function restoreCachedCompleteProductionArchive(config, {
       destinationNetwork: "none",
       destinationRemoved: true,
       networkRequests: 0,
-      essentialApplicationFlowsVerified: false,
+      essentialApplicationFlowsVerified:
+        native.essentialApplicationFlowsVerified === true,
+      ...(native.essentialFlowProof
+        ? { essentialFlowProof: native.essentialFlowProof }
+        : {}),
       fullServiceRpoRtoCertified: false,
     };
   } finally {

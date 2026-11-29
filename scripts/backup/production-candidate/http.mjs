@@ -86,7 +86,8 @@ export function boundedHttp(
       let responseTask, rejectedResponse;
       try {
         responseTask = Promise.resolve().then(() =>
-          fetcher(url, { ...options, redirect: "error", signal: abort.signal })
+          // Never follow a redirect carrying provider credentials or signed bodies.
+          fetcher(url, { ...options, redirect: "manual", signal: abort.signal })
         );
         responseTask.then((r) => {
           if (abort.signal.aborted) {

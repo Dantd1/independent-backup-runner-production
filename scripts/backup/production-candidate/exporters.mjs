@@ -109,10 +109,16 @@ export function createReadExporter(
     timeoutMs = 45000,
     now = () => Date.now(),
     onReadFailure,
+    authorizeLease,
+    includeConfigurationMetadata = false,
   } = {},
 ) {
   const contract = productionContract(config.anchors);
   validateBindings(contract, config.observed);
+  // Only validated operational metadata; source credentials remain in runtime bindings.
+  const configurationMetadata = includeConfigurationMetadata
+    ? structuredClone({ anchors: config.anchors, observed: config.observed })
+    : undefined;
   check(
     ["storage", "sites"].includes(kind) && key instanceof Uint8Array &&
       key.byteLength >= 32 && source &&
@@ -137,7 +143,7 @@ export function createReadExporter(
   };
   const reply = (status, body) =>
     new Response(JSON.stringify(body), { status, headers });
-  return async (request) => {
+  const handle = async (request) => {
     let activeBody, diagnosticStage, diagnosticOperation;
     const abort = new AbortController(),
       timer = setTimeout(() => abort.abort(), timeoutMs);
@@ -159,6 +165,12 @@ export function createReadExporter(
       ) return reply(403, { error: "read_protocol_denied" });
       const timestamp = request.headers.get("x-backup-time") || "",
         signature = request.headers.get("x-backup-signature") || "";
+      const operationId = request.headers.get("x-backup-operation-id");
+      if (
+        authorizeLease
+          ? !/^[a-z0-9-]{1,100}$/.test(operationId || "")
+          : operationId !== null
+      ) return reply(403, { error: "lease_required_or_mode_mismatch" });
       if (
         request.headers.get("x-backup-key-id") !== keyId ||
         !/^\d{13}$/.test(timestamp) || !/^[a-f0-9]{64}$/.test(signature) ||
@@ -187,9 +199,14 @@ export function createReadExporter(
           "HMAC",
           cryptoKey,
           sig,
-          encoder.encode(timestamp + "\n" + raw),
+          encoder.encode(
+            timestamp + "\n" + raw + (authorizeLease ? "\n" + operationId : ""),
+          ),
         )
       ) return reply(403, { error: "reader_denied" });
+      if (authorizeLease && !await wait(authorizeLease({ request, kind }))) {
+        return reply(403, { error: "lease_denied" });
+      }
       const body = JSON.parse(raw), operation = body?.operation;
       const allowed = kind === "storage"
         ? ["metadata", "catalog", "storage.get"]
@@ -221,7 +238,15 @@ export function createReadExporter(
         "export_marker_denied",
       );
       if (operation === "metadata") {
-        return reply(200, { ...marker, readOnly: true, keyId, expiresAt });
+        return reply(200, {
+          ...marker,
+          readOnly: true,
+          keyId,
+          expiresAt,
+          ...(configurationMetadata
+            ? { configuration: configurationMetadata }
+            : {}),
+        });
       }
       if (operation === "catalog" || operation === "sites.catalog") {
         diagnosticStage = "catalog";
@@ -275,6 +300,19 @@ export function createReadExporter(
       abort.abort();
       activeBody?.cancel().catch(() => {});
     }
+  };
+  return async (request) => {
+    const response = await handle(request);
+    if (authorizeLease && response.ok) {
+      try {
+        if (await authorizeLease({ request, kind, recheck: true })) {
+          return response;
+        }
+      } catch { /* Fail closed after an authority outage. */ }
+      await response.body?.cancel().catch(() => {});
+      return reply(403, { error: "lease_closed_before_release" });
+    }
+    return response;
   };
 }
 

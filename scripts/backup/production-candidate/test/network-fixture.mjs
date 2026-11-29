@@ -8,27 +8,29 @@ import {
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fixture } from "../fixture.mjs";
-export async function networkFixture({ pilot = false, staging = false } = {}) {
+export async function networkFixture(
+  { pilot = false, staging = false, now: suppliedNow } = {},
+) {
   const root = path.resolve("scratch", "backup-transport-tests");
   await mkdir(root, { recursive: true });
   const dir = await mkdtemp(path.join(root, "case-"));
-  const now = Date.parse("2026-11-25T23:00:00Z"),
+  const now = suppliedNow ?? Date.parse("2026-11-25T23:00:00Z"),
     config = fixture(now),
     p = config.anchors.production;
   if (pilot) {
-    p.b2Name = "xfinder-backup-staging-20000101";
+    p.b2Name = "xfinder-backup-staging-20261120";
     p.b2BucketId = "0".repeat(24);
     p.prefix = "pilot/candidate-v8-20261126/";
   }
   if (staging) {
     Object.assign(p, {
       environment: "staging",
-      projectRef: "ssssssssssssssssssss",
-      cfAccount: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      r2Bucket: "synthetic-sites-staging",
-      kvNamespace: "cccccccccccccccccccccccccccccccc",
-      b2Name: "xfinder-backup-staging-20000101",
-      b2BucketId: "000000000000000000000000",
+      projectRef: "qlwmpfdvctjutstrfloo",
+      cfAccount: "251e823769fb08170ddc30eacefa2b6c",
+      r2Bucket: "xfinder-sites-staging",
+      kvNamespace: "a9b18e99073848d0b3c79bc60ab0cfe0",
+      b2Name: "xfinder-backup-staging-20261120",
+      b2BucketId: "06ceb12620a1fa94a11f0e15",
       prefix: "staging/",
     });
   }

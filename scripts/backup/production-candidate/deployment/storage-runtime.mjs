@@ -5,9 +5,14 @@ import {
 } from "../exporters.mjs";
 import { productionContract, validateBindings } from "../policy.mjs";
 import { normalizeStorageRuntimeRequest } from "./storage-request.mjs";
+import { createLeaseAuthorizer } from "../lease-authorizer.mjs";
 
 export async function handleStorageBackupRequest(request, env, sqlFactory) {
-  if (env.BACKUP_EXPORT_ENABLED !== "true") {
+  const recurring = env.BACKUP_RECURRING_ENABLED === "true";
+  if (
+    (env.BACKUP_EXPORT_ENABLED !== "true" && !recurring) ||
+    (recurring && env.BACKUP_EXPORT_ENABLED === "true")
+  ) {
     return new Response("Backup exporter disabled", { status: 503 });
   }
   let key, runtimeKey, sql, diagnosticStage = "runtime_init";
@@ -63,6 +68,9 @@ export async function handleStorageBackupRequest(request, env, sqlFactory) {
       key,
       expiresAt: env.BACKUP_EXPORT_EXPIRES_AT,
       source,
+      authorizeLease: recurring
+        ? createLeaseAuthorizer(config, env, "storage")
+        : undefined,
       onReadFailure: (diagnostic) =>
         console.info(
           JSON.stringify({ event: "backup_read_failure", ...diagnostic }),

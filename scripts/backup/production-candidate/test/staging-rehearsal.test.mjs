@@ -142,7 +142,7 @@ test("production metadata, wrong reader, expired reader and mismatched resource 
       (m) => ({ ...m, environment: "production" }),
       (m) => ({ ...m, keyId: "other" }),
       (m) => ({ ...m, expiresAt: now }),
-      (m) => ({ ...m, projectRef: "pppppppppppppppppppp" }),
+      (m) => ({ ...m, projectRef: "ozryyalyaquujtfaudzi" }),
     ]
   ) {
     await assert.rejects(
@@ -164,13 +164,13 @@ test("stale evidence, application writes, native drift and changed worker bindin
   for (
     const mutate of [
       (i) => i.database.environment = "production",
-      (i) => i.database.projectRef = "pppppppppppppppppppp",
+      (i) => i.database.projectRef = "ozryyalyaquujtfaudzi",
       (i) => i.database.unsafeTables = 1,
       (i) => i.database.unsafeSequences = 1,
       (i) => i.database.unsafeDefiners = 1,
       (i) => i.database.managedTables = 4,
       (i) => i.database.nativePublicPreviouslyApproved = false,
-      (i) => i.worker.r2Bucket = "synthetic-sites-production",
+      (i) => i.worker.r2Bucket = "xfinder-sites-production",
       (i) => i.worker.kvNamespace = "0".repeat(32),
       (i) => i.database.observedAtUTC = new Date(now - 1800001).toISOString(),
     ]

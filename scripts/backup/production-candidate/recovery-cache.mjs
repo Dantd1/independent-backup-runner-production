@@ -13,6 +13,7 @@ import path from "node:path";
 import {
   assertMetadataOnly,
   productionContract,
+  temporaryPaidBudgetValid,
   validateBindings,
 } from "./policy.mjs";
 import {
@@ -217,7 +218,10 @@ function gate(window, now) {
   const time = Date.parse(window?.observedAtUTC),
     day = new Date(now).toISOString().slice(0, 10);
   check(
-    window?.zeroSpendCapsVerified === true && Number.isFinite(time) &&
+    (window?.zeroSpendCapsVerified === true ||
+      temporaryPaidBudgetValid(window?.paidQuota, now) &&
+        window.maxBytesForDay <= window.paidQuota.downloadRemainingBytes) &&
+      Number.isFinite(time) &&
       time <= now && now - time <= 1800000 &&
       new Date(time).toISOString().slice(0, 10) === day &&
       count(window.maxBytesForDay) && window.maxBytesForDay > CONTROL_BYTES &&

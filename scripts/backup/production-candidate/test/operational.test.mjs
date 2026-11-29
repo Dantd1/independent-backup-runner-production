@@ -215,11 +215,11 @@ test("deployment artifacts are disabled, use only a dedicated route and never cr
   assert.equal(wrangler.vars.BACKUP_EXPORT_ENABLED, "false");
   assert.equal(
     wrangler.routes[0].pattern,
-    "sites.example.invalid/internal/production-backup-export",
+    "xfindersites.fun/internal/production-backup-export",
   );
   assert.equal(deployment.scheduleEnabled, false);
   const request = new Request(
-    "https://sites.example.invalid/internal/production-backup-export",
+    "https://xfindersites.fun/internal/production-backup-export",
   );
   assert.equal((await worker.fetch(request, {})).status, 503);
   let sqlOpened = 0;
@@ -295,7 +295,7 @@ test("runtime exporter wiring verifies HMAC and production marker while SQL stay
     ).digest("hex");
     return new Request(
       kind === "sites"
-        ? "https://sites.example.invalid/internal/production-backup-export"
+        ? "https://xfindersites.fun/internal/production-backup-export"
         : `https://${p.projectRef}.supabase.co/functions/v1/production-backup-export`,
       {
         method: "POST",
@@ -368,6 +368,44 @@ test("runtime exporter wiring verifies HMAC and production marker while SQL stay
   );
   assert.equal(reads, 1);
   assert.equal(closed, 1);
+  const functionId = "11111111-2222-4333-8444-555555555555";
+  const boundStorageEnv = {
+    ...storageEnv,
+    BACKUP_EXPORT_CONFIG: JSON.stringify({
+      ...c,
+      observed: { ...c.observed, storageFunctionId: functionId },
+    }),
+    DENO_DEPLOYMENT_ID: `${p.projectRef}_${functionId}_1`,
+  };
+  const internal = (valid = true) =>
+    new Request(
+      "http://opaque-runtime.invalid:9000/production-backup-export",
+      makeRequest("storage", valid),
+    );
+  assert.equal(
+    (await handleStorageBackupRequest(internal(), boundStorageEnv, sqlFactory))
+      .status,
+    200,
+  );
+  assert.equal(reads, 2);
+  assert.equal(
+    (await handleStorageBackupRequest(
+      internal(false),
+      boundStorageEnv,
+      sqlFactory,
+    ))
+      .status,
+    403,
+  );
+  assert.equal(
+    (await handleStorageBackupRequest(internal(), {
+      ...boundStorageEnv,
+      DENO_DEPLOYMENT_ID: `${"s".repeat(20)}_${functionId}_1`,
+    }, sqlFactory)).status,
+    403,
+  );
+  assert.equal(reads, 2);
+  assert.equal(closed, 4);
 });
 
 test("executable restricted capture separates large context from manifest and restores all files from cache", async () => {
@@ -462,6 +500,9 @@ test("executable restricted capture separates large context from manifest and re
       maxUploadBytes: 1,
       now: () => now,
     });
+    const receipts = await reader.listRecoveryReceipts();
+    assert.equal(receipts.length, 1);
+    assert.equal(receipts[0].fileId, result.encryptedReceiptRef.fileId);
     await prepareBatchRecoveryCache(config, {
       cache,
       source: reader,

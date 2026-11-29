@@ -28,7 +28,8 @@ export function createCoordinatorClient(
     ).digest("hex");
     const response = await fetcher(new URL(path, base).href, {
       method: "POST",
-      redirect: "error",
+      // Workers supports manual redirects; never forward signed requests elsewhere.
+      redirect: "manual",
       signal: AbortSignal.timeout(15000),
       headers: {
         "content-type": "application/json",
@@ -38,6 +39,15 @@ export function createCoordinatorClient(
       },
       body,
     });
+    if (
+      response.redirected || response.status >= 300 && response.status < 400
+    ) {
+      await response.body?.cancel().catch(() => {});
+      throw Object.assign(Error("coordinator_redirect_rejected"), {
+        safeCode: "coordinator_redirect_rejected",
+        remoteStatus: response.status,
+      });
+    }
     const bytes = Buffer.from(await limitedBody(response, 65536));
     try {
       const result = JSON.parse(bytes.toString());

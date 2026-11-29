@@ -82,7 +82,8 @@ export async function runRecurringProductionCapture(
     repository: contract.production.repository,
     leaseMs: 25 * 60000,
     maxDestinationBytes,
-    maxUploadBytes: execution.limits.maxUploadBytes,
+    // Health is a separate bounded upload after capture; reserve its storage too.
+    maxUploadBytes: execution.limits.maxUploadBytes + 65536,
     maxSourceRequests: execution.limits.sourceLimits.maxRequests,
     budget: env?.SHARED_BUDGET_MODE === "ledger"
       ? {

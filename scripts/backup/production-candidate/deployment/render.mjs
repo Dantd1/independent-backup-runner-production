@@ -13,16 +13,21 @@ export function renderProductionDeployment(config) {
     defaultEnabled: false,
     configurationFile: "exporter-config.json",
     storage: {
-      plainDefaults: { BACKUP_EXPORT_ENABLED: "false" },
+      plainDefaults: {
+        BACKUP_EXPORT_ENABLED: "false",
+        BACKUP_RECURRING_ENABLED: "false",
+      },
       metadataInputs: [
         "BACKUP_EXPORT_CONFIG",
         "BACKUP_EXPORT_EXPIRES_AT",
         "BACKUP_EXPORT_DB_HOST",
         "BACKUP_EXPORT_DB_ROLE",
         "BACKUP_EXPORT_DB_CA",
+        "BACKUP_LEASE_AUTHORITY_URL",
       ],
       protectedInputs: ["BACKUP_EXPORT_HMAC_HEX", "BACKUP_EXPORT_DB_PASSWORD"],
-      platformInputs: ["SUPABASE_URL"],
+      platformInputs: ["SUPABASE_URL", "DENO_DEPLOYMENT_ID"],
+      observedMetadata: ["storageFunctionId"],
       runtimeKeyAlternatives: [
         "XFINDER_SUPABASE_SERVICE_ROLE_KEY",
         "SUPABASE_SERVICE_ROLE_KEY",
@@ -37,10 +42,15 @@ export function renderProductionDeployment(config) {
     sites: {
       plainDefaults: {
         BACKUP_EXPORT_ENABLED: "false",
+        BACKUP_RECURRING_ENABLED: "false",
         BACKUP_R2_BUCKET_NAME: p.r2Bucket,
         BACKUP_KV_NAMESPACE_ID: p.kvNamespace,
       },
-      metadataInputs: ["BACKUP_EXPORT_CONFIG", "BACKUP_EXPORT_EXPIRES_AT"],
+      metadataInputs: [
+        "BACKUP_EXPORT_CONFIG",
+        "BACKUP_EXPORT_EXPIRES_AT",
+        "BACKUP_LEASE_AUTHORITY_URL",
+      ],
       protectedInputs: ["BACKUP_EXPORT_HMAC_HEX"],
       bindings: {
         BACKUP_FILES: { type: "r2_bucket", bucketName: p.r2Bucket },
@@ -88,6 +98,7 @@ export function renderProductionDeployment(config) {
           kv_namespaces: [{ binding: "BACKUP_STATE", id: p.kvNamespace }],
           vars: {
             BACKUP_EXPORT_ENABLED: "false",
+            BACKUP_RECURRING_ENABLED: "false",
             BACKUP_R2_BUCKET_NAME: p.r2Bucket,
             BACKUP_KV_NAMESPACE_ID: p.kvNamespace,
           },
@@ -106,6 +117,8 @@ export function renderProductionDeployment(config) {
     runtimeInputs: {
       storage: [
         "BACKUP_EXPORT_ENABLED",
+        "BACKUP_RECURRING_ENABLED",
+        "BACKUP_LEASE_AUTHORITY_URL",
         "BACKUP_EXPORT_CONFIG",
         "BACKUP_EXPORT_HMAC_HEX",
         "BACKUP_EXPORT_EXPIRES_AT",
@@ -116,9 +129,12 @@ export function renderProductionDeployment(config) {
         "SUPABASE_SERVICE_ROLE_KEY",
         "XFINDER_SUPABASE_SERVICE_ROLE_KEY",
         "SUPABASE_URL",
+        "DENO_DEPLOYMENT_ID",
       ],
       sites: [
         "BACKUP_EXPORT_ENABLED",
+        "BACKUP_RECURRING_ENABLED",
+        "BACKUP_LEASE_AUTHORITY_URL",
         "BACKUP_R2_BUCKET_NAME",
         "BACKUP_KV_NAMESPACE_ID",
         "BACKUP_EXPORT_CONFIG",
