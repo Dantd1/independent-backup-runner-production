@@ -34,6 +34,25 @@ test("capture flag closed refuses before reading a private input", () => {
   assert.equal(JSON.parse(r.stdout).status, "recurring_capture_blocked");
   assert.equal(r.stderr, "");
 });
+
+test("automatic execution cannot use the manual E1 flag as authorization", () => {
+  const r = spawnSync(process.execPath, [
+    cli,
+    "automatic",
+    "nonexistent",
+    "nonexistent-receipt",
+  ], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PRODUCTION_RECURRING_ENABLED: "true",
+      PRODUCTION_AUTOMATIC_ENABLED: "false",
+    },
+  });
+  assert.equal(r.status, 1);
+  assert.equal(JSON.parse(r.stdout).status, "recurring_capture_blocked");
+  assert.equal(r.stderr, "");
+});
 test("failed CLI input leaves started and failed durable receipts without echoing input", async () => {
   await mkdir(path.resolve("scratch"), { recursive: true });
   const dir = await mkdtemp(path.resolve("scratch", "leased-cli-"));

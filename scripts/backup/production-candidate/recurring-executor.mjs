@@ -55,6 +55,7 @@ export async function runRecurringProductionCapture(
     execution,
     coordinator,
     operationId,
+    dispatchId,
     env,
     now = Date.now,
     runtimeFactory,
@@ -82,8 +83,16 @@ export async function runRecurringProductionCapture(
     "production_retention_window_rejected",
   );
   const maxDestinationBytes = execution.limits.maxDestinationBytes;
+  if (dispatchId) {
+    check(
+      execution.limits.maxDumpBytes <= 64 * 1048576 &&
+        execution.limits.sourceLimits.maxBytes <= 64 * 1048576,
+      "automatic_capture_profile_exceeded",
+    );
+  }
   const claim = await coordinator.call("/claim", {
     operationId,
+    ...(dispatchId ? { dispatchId } : {}),
     projectRef: contract.production.projectRef,
     repository: contract.production.repository,
     leaseMs: 25 * 60000,

@@ -3,6 +3,11 @@ import { createBackupCoordinator } from "./coordinator-state.mjs";
 import { limitedBody } from "./limited-body.mjs";
 import { createSharedConsumptionAuthority } from "./shared-consumption.mjs";
 import { reconcileMonthlyAdmission } from "./monthly-admission.mjs";
+import {
+  createAutomaticDispatch,
+  dispatchAutomaticTick,
+  readAutomaticInput,
+} from "./automatic-dispatch.mjs";
 
 export class BackupCoordinator extends DurableObject {
   constructor(ctx, env) {
@@ -13,6 +18,10 @@ export class BackupCoordinator extends DurableObject {
       requireInitialPoint: env.REQUIRE_CADENCE_BASELINE === "true",
       initialDatabaseCapturedAt: env.INITIAL_DATABASE_CAPTURED_AT,
       requireMonthlyAdmission: env.REQUIRE_MONTHLY_ADMISSION === "true",
+      requireAutomaticDispatch: env.REQUIRE_AUTOMATIC_DISPATCH === "true",
+    });
+    this.automatic = createAutomaticDispatch(ctx.storage, {
+      initialDatabaseCapturedAt: env.INITIAL_DATABASE_CAPTURED_AT,
     });
     this.sharedConsumption = createSharedConsumptionAuthority(ctx.storage, {
       accountReference: env.BILLING_ACCOUNT_REFERENCE,
@@ -24,6 +33,21 @@ export class BackupCoordinator extends DurableObject {
   }
   claim(input) {
     return this.coordinator.claim(input);
+  }
+  prepareAutomatic() {
+    return this.automatic.prepare();
+  }
+  recordAutomaticDispatch(input) {
+    return this.automatic.dispatched(input);
+  }
+  automaticInput(input) {
+    return readAutomaticInput(this.ctx.storage, input);
+  }
+  recordAutomaticProblem({ code }) {
+    if (!/^[a-z_]{1,100}$/.test(code ?? "")) {
+      throw Error("automatic_problem_invalid");
+    }
+    return this.ctx.storage.put("automatic/problem", { code, at: Date.now() });
   }
   reserveShared(input) {
     return this.sharedConsumption.reserve(input);
@@ -92,6 +116,7 @@ export class BackupCoordinator extends DurableObject {
 const routes = {
   "/consumer/recovery/reconcile": ["recovery", "reconcileMonthly"],
   "/claim": ["runner", "claim"],
+  "/automatic-input": ["runner", "automaticInput"],
   "/assert": ["runner", "assertLive"],
   "/close": ["runner", "closeSources"],
   "/complete": ["runner", "complete"],
@@ -121,6 +146,18 @@ for (const participant of ["staging", "vault", "recovery"]) {
   ];
 }
 export default {
+  async scheduled(_event, env) {
+    if (
+      env.COORDINATOR_ENABLED !== "true" ||
+      env.AUTOMATIC_DISPATCH_ENABLED !== "true"
+    ) {
+      return { status: "automatic_dispatch_disabled" };
+    }
+    const stub = env.BACKUP_COORDINATOR.getByName(
+      env.BILLING_ACCOUNT_REFERENCE,
+    );
+    return await dispatchAutomaticTick(env, stub);
+  },
   async fetch(request, env) {
     const reply = (status, value) =>
       Response.json(value, {
@@ -142,7 +179,8 @@ export default {
         return reply(503, { status: "shared_consumers_disabled" });
       }
       if (
-        role === "runner" && url.pathname === "/claim" &&
+        role === "runner" &&
+        ["/claim", "/automatic-input"].includes(url.pathname) &&
         env.CAPTURE_ENABLED !== "true"
       ) return reply(503, { status: "capture_disabled" });
       const timestamp = request.headers.get("x-coordinator-time"),

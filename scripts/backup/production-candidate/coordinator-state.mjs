@@ -9,6 +9,7 @@ import {
 } from "./monthly-budget.mjs";
 import { assessProductionBackupHealth } from "./recurring-readiness.mjs";
 import { createMonitorOutbox } from "./monitor-outbox.mjs";
+import { bindAutomaticClaim } from "./automatic-dispatch.mjs";
 const id = (v) => typeof v === "string" && /^[a-z0-9-]{1,100}$/.test(v);
 const count = (v) => Number.isSafeInteger(v) && v > 0;
 export const MAX_LEASE_MS = 25 * 60000;
@@ -23,6 +24,7 @@ export function createBackupCoordinator(
     requireInitialPoint = false,
     initialDatabaseCapturedAt,
     requireMonthlyAdmission = false,
+    requireAutomaticDispatch = false,
   } = {},
 ) {
   check(
@@ -93,6 +95,9 @@ export function createBackupCoordinator(
         if (previousPoint > 0 && at - previousPoint < 12 * 3600000) {
           return { execute: false, status: "twelve_hour_interval_not_elapsed" };
         }
+        const automaticCapacity = requireAutomaticDispatch
+          ? await bindAutomaticClaim(tx, request, at)
+          : undefined;
         const budget = await reserveMonthlyBackupBudget(
           {
             transaction: (fn) => fn(tx),
@@ -103,7 +108,8 @@ export function createBackupCoordinator(
             requestId: request.operationId,
             forecastMicroUSD: downloadCostUpperMicroUSD(
               request.maxDestinationBytes + 2 * 1024 * 1024,
-            ) + uploadStorageReserveMicroUSD(request.maxUploadBytes ?? 0),
+            ) + uploadStorageReserveMicroUSD(request.maxUploadBytes ?? 0) +
+              (automaticCapacity?.otherCostUpperMicroUSD ?? 0),
           },
           at,
           { requireAdmission: requireMonthlyAdmission },
@@ -249,10 +255,23 @@ export function createBackupCoordinator(
     },
     async monitorState() {
       const lease = await storage.get("active-operation");
+      const pending = await storage.get("automatic/pending");
+      const problem = await storage.get("automatic/problem");
+      const success = await storage.get("success-health");
+      const dispatchFailed = pending && !pending.operationId &&
+        (["denied", "uncertain"].includes(pending.phase) ||
+          now() - pending.createdAt > 1800000);
+      const preflightFailed =
+        problem?.at > Date.parse(success?.completedAt ?? "");
       const accountBudget = await readMonthlyBackupBudget(storage, now());
       const lastDecision = await storage.get("budget-status");
       return {
-        attempt: await storage.get("last-attempt"),
+        attempt: dispatchFailed || preflightFailed
+          ? {
+            phase: "failed",
+            reason: "automatic_dispatch_or_preflight_blocked",
+          }
+          : await storage.get("last-attempt"),
         budget: lastDecision?.month === accountBudget.month &&
             lastDecision.status === "blocked_before_ceiling"
           ? {

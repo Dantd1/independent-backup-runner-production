@@ -6,6 +6,7 @@ import { runRecurringProductionCapture } from "./recurring-executor.mjs";
 import { productionRecurringReadiness } from "./recurring-readiness.mjs";
 import { consumerOperationId } from "./consumer-cutover.mjs";
 import { productionContract } from "./policy.mjs";
+import { prepareAutomaticInput } from "./automatic-input.mjs";
 let client, key, receipt;
 try {
   const [mode = "plan", file, receiptFile] = process.argv.slice(2);
@@ -13,8 +14,11 @@ try {
     console.log(JSON.stringify(productionRecurringReadiness({})));
   } else {
     if (
-      mode !== "capture" ||
-      process.env.PRODUCTION_RECURRING_ENABLED !== "true" || !file ||
+      !["capture", "automatic"].includes(mode) ||
+      (mode === "automatic"
+        ? process.env.PRODUCTION_AUTOMATIC_ENABLED !== "true"
+        : process.env.PRODUCTION_RECURRING_ENABLED !== "true") ||
+      !file ||
       !receiptFile
     ) throw Error();
     receipt = await open(receiptFile, "wx", 0o600);
@@ -22,7 +26,7 @@ try {
       JSON.stringify({ status: "leased_capture_started" }) + "\n",
     );
     await receipt.sync();
-    const { config, execution, syntheticConfiguration } = JSON.parse(
+    let { config, execution, syntheticConfiguration } = JSON.parse(
       await readFile(file, "utf8"),
     );
     if (
@@ -32,15 +36,30 @@ try {
     key = Buffer.from(process.env.COORDINATOR_RUNNER_KEY || "");
     client = createCoordinatorClient({ url: process.env.COORDINATOR_URL, key });
     key.fill(0);
+    const operationId = process.env.SHARED_BUDGET_MODE === "ledger"
+      ? consumerOperationId("production", "capture", {
+        repository: productionContract(config.anchors).production.repository,
+      }, process.env)
+      : undefined;
+    const dispatchId = mode === "automatic"
+      ? process.env.PRODUCTION_DISPATCH_ID
+      : undefined;
+    if (mode === "automatic") {
+      const capacity = await client.call("/automatic-input", {
+        dispatchId,
+        operationId,
+      });
+      ({ config, execution } = prepareAutomaticInput(
+        { config, execution },
+        capacity,
+      ));
+    }
     const result = await runRecurringProductionCapture(config, {
       execution,
       coordinator: client,
       env: process.env,
-      operationId: process.env.SHARED_BUDGET_MODE === "ledger"
-        ? consumerOperationId("production", "capture", {
-          repository: productionContract(config.anchors).production.repository,
-        }, process.env)
-        : undefined,
+      operationId,
+      dispatchId,
     });
     await receipt.writeFile(
       JSON.stringify({
