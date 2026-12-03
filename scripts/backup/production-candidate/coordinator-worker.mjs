@@ -106,6 +106,9 @@ export class BackupCoordinator extends DurableObject {
   renewAutomaticCapacity() {
     return this.capacityRenewal.renew();
   }
+  validateCapacityRenewal(input) {
+    return this.capacityRenewal.validate(input);
+  }
   recordAutomaticDispatch(input) {
     return this.automatic.dispatched(input);
   }
@@ -265,6 +268,10 @@ export class BackupCoordinator extends DurableObject {
 }
 
 const routes = {
+  "/consumer/recovery/capacity/validate-renewal": [
+    "recovery",
+    "validateCapacityRenewal",
+  ],
   "/consumer/recovery/capacity/status": ["recovery", "capacityStatus"],
   "/consumer/recovery/capacity/b2/status": ["recovery", "b2CapacityStatus"],
   "/consumer/recovery/capacity/b2/probe": ["recovery", "b2CapacityProbe"],

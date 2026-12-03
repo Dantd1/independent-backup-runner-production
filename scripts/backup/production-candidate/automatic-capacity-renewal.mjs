@@ -1,6 +1,10 @@
 import { requireSafe as check } from "./http.mjs";
 import { dispatchAutomaticTick } from "./automatic-dispatch.mjs";
 import { financialInventoryPolicy } from "./financial-inventory-basis.mjs";
+import {
+  capacityOperationEnabled,
+  requireCapacityValidation,
+} from "./capacity-validation-scope.mjs";
 
 const names = ["b2", "supabase", "github", "cloudflare"];
 const safe = (e) =>
@@ -24,141 +28,170 @@ export function createAutomaticCapacityRenewal(storage, env, {
     await storage.put("capacity/blocked", { code, at: now() });
     return { ready: false, status: "automatic_capacity_renewal_blocked", code };
   }
-  return {
-    async renew() {
-      if (
+  async function run(validation) {
+    let validationId;
+    if (validation !== undefined) {
+      try {
+        validationId = requireCapacityValidation(env, validation, now());
+      } catch (e) {
+        return {
+          ready: false,
+          status: "capacity_validation_disabled",
+          code: safe(e),
+        };
+      }
+    }
+    if (
+      !validationId && (
         env.AUTOMATIC_CAPACITY_RENEWAL_ENABLED !== "true" ||
         env.CAPTURE_ENABLED !== "true" ||
         env.AUTOMATIC_DISPATCH_ENABLED !== "true"
-      ) {
-        return { ready: false, status: "automatic_capacity_renewal_disabled" };
+      )
+    ) {
+      return { ready: false, status: "automatic_capacity_renewal_disabled" };
+    }
+    let operationId, acquired = false;
+    try {
+      const funded = financialInventoryPolicy(env, financialPolicy, now());
+      const requiredSources = funded
+        ? names.filter((n) => n !== "supabase")
+        : names;
+      check(
+        typeof automatic?.inspectForRenewal === "function" &&
+          typeof admit === "function",
+        "automatic_capacity_runtime_incomplete",
+      );
+      const due = await automatic.inspectForRenewal();
+      if (due.execute !== true) return { ...due, ready: false };
+      const missing = requiredSources.filter((n) =>
+        sources[n]?.supported !== true ||
+        typeof sources[n]?.collect !== "function"
+      );
+      if (missing.length) {
+        return {
+          ...await blocked("automatic_capacity_sources_unavailable"),
+          missing,
+        };
       }
-      let operationId, acquired = false;
-      try {
-        const funded = financialInventoryPolicy(env, financialPolicy, now());
-        const requiredSources = funded
-          ? names.filter((n) => n !== "supabase")
-          : names;
+      // A cron slot gets one attempt. Failures/crashes require explicit reconciliation.
+      const at = now(), month = new Date(at).toISOString().slice(0, 7);
+      operationId = validationId ?? "capacity-auto-" + Math.floor(at / 900000);
+      await storage.transaction(async (tx) => {
         check(
-          typeof automatic?.inspectForRenewal === "function" &&
-            typeof admit === "function",
-          "automatic_capacity_runtime_incomplete",
+          !await tx.get("automatic-renewal/active"),
+          "automatic_capacity_renewal_requires_reconciliation",
         );
-        const due = await automatic.inspectForRenewal();
-        if (due.execute !== true) return { ...due, ready: false };
-        const missing = requiredSources.filter((n) =>
-          sources[n]?.supported !== true ||
-          typeof sources[n]?.collect !== "function"
+        check(
+          !await tx.get("automatic-renewal/operation/" + operationId),
+          "automatic_capacity_renewal_already_recorded",
         );
-        if (missing.length) {
-          return {
-            ...await blocked("automatic_capacity_sources_unavailable"),
-            missing,
-          };
-        }
-        // A cron slot gets one attempt. Failures/crashes require explicit reconciliation.
-        const at = now(), month = new Date(at).toISOString().slice(0, 7);
-        operationId = "capacity-auto-" + Math.floor(at / 900000);
-        await storage.transaction(async (tx) => {
-          check(
-            !await tx.get("automatic-renewal/active"),
-            "automatic_capacity_renewal_requires_reconciliation",
-          );
-          check(
-            !await tx.get("automatic-renewal/operation/" + operationId),
-            "automatic_capacity_renewal_already_recorded",
-          );
-          const count = await tx.get("automatic-renewal/count/" + month) ?? 0;
-          check(
-            Number.isSafeInteger(count) && count >= 0 && count < 62,
-            "automatic_capacity_renewal_attempt_limit",
-          );
-          await tx.put("automatic-renewal/count/" + month, count + 1);
-          await tx.put("automatic-renewal/active", operationId);
-          await tx.put("automatic-renewal/operation/" + operationId, {
-            phase: "running",
-            at,
-          });
+        const countKey = validationId
+          ? "capacity-validation/count/" + validationId
+          : "automatic-renewal/count/" + month;
+        const limit = validationId ? 1 : 62;
+        const count = await tx.get(countKey) ?? 0;
+        check(
+          Number.isSafeInteger(count) && count >= 0 && count < limit,
+          "automatic_capacity_renewal_attempt_limit",
+        );
+        await tx.put(countKey, count + 1);
+        await tx.put("automatic-renewal/active", operationId);
+        await tx.put("automatic-renewal/operation/" + operationId, {
+          phase: "running",
+          at,
+          capacityOnlyValidation: Boolean(validationId),
         });
-        acquired = true;
-        const observations = {};
-        for (const name of requiredSources) {
-          check(
-            env.CAPTURE_ENABLED === "true" &&
-              env.AUTOMATIC_DISPATCH_ENABLED === "true" &&
-              env.AUTOMATIC_CAPACITY_RENEWAL_ENABLED === "true",
-            "automatic_capacity_renewal_disabled",
-          );
-          await storage.transaction(async (tx) => {
-            const state = await tx.get(
-              "automatic-renewal/operation/" + operationId,
-            );
-            check(
-              await tx.get("automatic-renewal/active") === operationId &&
-                state?.phase === "running",
-              "automatic_capacity_renewal_identity_changed",
-            );
-            await tx.put("automatic-renewal/operation/" + operationId, {
-              ...state,
-              source: name,
-            });
-          });
-          const value = await sources[name].collect({
-            operationId: operationId + "-" + name,
-          });
-          check(
-            value?.verified === true &&
-              value.allParticipantsIncluded === true &&
-              fresh(value.observedAt, now()),
-            "automatic_capacity_source_not_current",
-          );
-          observations[name] = value;
-        }
-        // Recheck the oldest observation after the last source; never redates a snapshot.
+      });
+      acquired = true;
+      const observations = {};
+      for (const name of requiredSources) {
         check(
-          requiredSources.every((n) =>
-            fresh(observations[n].observedAt, now())
-          ),
-          "automatic_capacity_source_not_current",
-        );
-        check(
-          (await automatic.inspectForRenewal()).execute === true,
-          "automatic_capacity_eligibility_changed",
-        );
-        const result = await admit({ operationId, observations });
-        check(
-          result?.status === "capacity_admitted" &&
-            fresh(result.observedAt, now()),
-          "automatic_capacity_admission_failed",
+          capacityOperationEnabled(env, operationId, now()),
+          "automatic_capacity_renewal_disabled",
         );
         await storage.transaction(async (tx) => {
+          const state = await tx.get(
+            "automatic-renewal/operation/" + operationId,
+          );
           check(
-            await tx.get("automatic-renewal/active") === operationId,
+            await tx.get("automatic-renewal/active") === operationId &&
+              state?.phase === "running",
             "automatic_capacity_renewal_identity_changed",
           );
           await tx.put("automatic-renewal/operation/" + operationId, {
-            phase: "complete",
-            observedAt: result.observedAt,
-            completedAt: now(),
+            ...state,
+            source: name,
           });
-          await tx.delete("automatic-renewal/active");
         });
-        return {
-          ready: true,
-          status: "automatic_capacity_renewed",
-          operationId,
-        };
-      } catch (e) {
-        const code = safe(e);
-        if (acquired) {
-          await storage.put(
-            "automatic-renewal/operation/" + operationId,
-            { phase: "failed", code, at: now() },
-          );
-        }
-        return await blocked(code);
+        const value = await sources[name].collect({
+          operationId: operationId + "-" + name,
+        });
+        check(
+          value?.verified === true &&
+            value.allParticipantsIncluded === true &&
+            fresh(value.observedAt, now()),
+          "automatic_capacity_source_not_current",
+        );
+        observations[name] = value;
       }
-    },
+      // Recheck the oldest observation after the last source; never redates a snapshot.
+      check(
+        requiredSources.every((n) => fresh(observations[n].observedAt, now())),
+        "automatic_capacity_source_not_current",
+      );
+      check(
+        capacityOperationEnabled(env, operationId, now()),
+        "automatic_capacity_renewal_disabled",
+      );
+      check(
+        (await automatic.inspectForRenewal()).execute === true,
+        "automatic_capacity_eligibility_changed",
+      );
+      const result = await admit({ operationId, observations });
+      check(
+        result?.status === "capacity_admitted" &&
+          fresh(result.observedAt, now()),
+        "automatic_capacity_admission_failed",
+      );
+      await storage.transaction(async (tx) => {
+        check(
+          await tx.get("automatic-renewal/active") === operationId,
+          "automatic_capacity_renewal_identity_changed",
+        );
+        await tx.put("automatic-renewal/operation/" + operationId, {
+          phase: "complete",
+          observedAt: result.observedAt,
+          completedAt: now(),
+        });
+        await tx.delete("automatic-renewal/active");
+      });
+      return {
+        ready: true,
+        status: "automatic_capacity_renewed",
+        operationId,
+        capacityOnlyValidation: Boolean(validationId),
+        ...(validationId
+          ? {
+            captureEnabled: false,
+            dispatchEnabled: false,
+            scheduleEnabled: false,
+          }
+          : {}),
+      };
+    } catch (e) {
+      const code = safe(e);
+      if (acquired) {
+        await storage.put(
+          "automatic-renewal/operation/" + operationId,
+          { phase: "failed", code, at: now() },
+        );
+      }
+      return await blocked(code);
+    }
+  }
+  return {
+    renew: () => run(),
+    validate: (input) => run(input),
   };
 }
 
