@@ -1,8 +1,12 @@
 import { requireSafe as check } from "./http.mjs";
 import { readMonthlyAdmission } from "./monthly-admission.mjs";
-import { readMonthlyBackupBudget } from "./monthly-budget.mjs";
+import {
+  monthlyBackupBudgetAt,
+  readMonthlyBackupBudget,
+} from "./monthly-budget.mjs";
 import { limitedBody } from "./limited-body.mjs";
 import { capacityDecision } from "./policy.mjs";
+import { TOTAL_CAPTURE_UPLOAD_BYTES } from "./capture-limits.mjs";
 
 export const AUTOMATIC_CRON = "7,22,37,52 * * * *";
 export const AUTOMATIC_INTERVAL_MS = 12 * 3600000;
@@ -51,6 +55,60 @@ export function createAutomaticDispatch(storage, {
   initialDatabaseCapturedAt,
 } = {}) {
   return {
+    async inspectForRenewal() {
+      const at = now();
+      return await storage.transaction(async (tx) => {
+        const active = await tx.get("active-operation");
+        if (active && ["active", "closing"].includes(active.phase)) {
+          return {
+            execute: false,
+            status: "automatic_operation_requires_closure",
+          };
+        }
+        const pending = await tx.get("automatic/pending");
+        if (
+          pending &&
+          (await tx.get("operation/" + pending.operationId))?.phase !==
+            "complete"
+        ) {
+          return {
+            execute: false,
+            status: "automatic_dispatch_requires_reconciliation",
+          };
+        }
+        const health = await tx.get("success-health");
+        const baseline = Date.parse(
+          health?.completedAt ?? initialDatabaseCapturedAt,
+        );
+        check(
+          Number.isFinite(baseline) && baseline <= at,
+          "automatic_previous_success_required",
+        );
+        if (at - baseline < AUTOMATIC_INTERVAL_MS) {
+          return { execute: false, status: "twelve_hour_interval_not_elapsed" };
+        }
+        const admission = await readMonthlyAdmission(tx, at);
+        if (!admission.ready) {
+          return { execute: false, status: admission.status };
+        }
+        if (
+          (await readMonthlyBackupBudget(tx, at)).projectedUpperMicroUSD >=
+            monthlyBackupBudgetAt(at).stopMicroUSD
+        ) {
+          return { execute: false, status: "blocked_before_ceiling" };
+        }
+        const count = await tx.get(
+          "automatic/count/" + new Date(at).toISOString().slice(0, 7),
+        ) ?? 0;
+        check(
+          Number.isSafeInteger(count) && count >= 0,
+          "automatic_counter_invalid",
+        );
+        return count >= 62
+          ? { execute: false, status: "automatic_month_attempt_limit" }
+          : { execute: true, status: "automatic_capacity_renewal_due" };
+      });
+    },
     async prepare() {
       const at = now();
       return await storage.transaction(async (tx) => {
@@ -88,8 +146,15 @@ export function createAutomaticDispatch(storage, {
         if (!admission.ready) {
           return { execute: false, status: admission.status };
         }
+        check(
+          !await tx.get("capacity/blocked"),
+          "automatic_capacity_refresh_failed",
+        );
         const budget = await readMonthlyBackupBudget(tx, at);
-        if (budget.projectedUpperMicroUSD >= 4500000) {
+        if (
+          budget.projectedUpperMicroUSD >=
+            monthlyBackupBudgetAt(at).stopMicroUSD
+        ) {
           return { execute: false, status: "blocked_before_ceiling" };
         }
         validateAutomaticCapacity(await tx.get("automatic/capacity"), at);
@@ -142,7 +207,13 @@ export function createAutomaticDispatch(storage, {
   };
 }
 
-export async function bindAutomaticClaim(tx, request, at) {
+export async function bindAutomaticClaim(
+  tx,
+  request,
+  at,
+  { validateOnly = false } = {},
+) {
+  check(!await tx.get("capacity/blocked"), "automatic_capacity_refresh_failed");
   const match = /^gha-(\d{1,20})-1-capture$/.exec(request.operationId ?? "");
   check(uuid(request.dispatchId) && match, "automatic_claim_identity_required");
   const intent = await tx.get("automatic/pending");
@@ -159,11 +230,12 @@ export async function bindAutomaticClaim(tx, request, at) {
     at,
   );
   check(
-    request.maxUploadBytes <= 64 * 1048576 + 65536 &&
+    request.maxUploadBytes <= TOTAL_CAPTURE_UPLOAD_BYTES &&
       request.maxDestinationBytes <= 872 * 1048576 &&
       request.maxSourceRequests <= 1024,
     "automatic_capture_profile_exceeded",
   );
+  if (validateOnly) return capacity;
   const next = {
     ...intent,
     phase: "claimed",
@@ -180,6 +252,10 @@ export async function readAutomaticInput(
   { dispatchId, operationId },
   at = Date.now(),
 ) {
+  check(
+    !await storage.get("capacity/blocked"),
+    "automatic_capacity_refresh_failed",
+  );
   const match = /^gha-(\d{1,20})-1-capture$/.exec(operationId ?? "");
   check(uuid(dispatchId) && match, "automatic_claim_identity_required");
   const intent = await storage.get("automatic/pending");

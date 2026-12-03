@@ -1,4 +1,5 @@
 import { nativeProfileApproved } from "./native-profile.mjs";
+import { monthlyBackupBudgetAt } from "./monthly-budget.mjs";
 // Preparation contract only. Never import this policy into the active staging runner.
 const reject = (ok, code) => {
   if (!ok) throw Object.assign(Error(code), { safeCode: code });
@@ -197,7 +198,7 @@ export function recurringMonthlyBudgetValid(q, now = Date.now()) {
     grant.authorizedDownloadBytes > 0 &&
     Number.isSafeInteger(grant.projectedUpperMicroUSD) &&
     grant.projectedUpperMicroUSD >= 0 &&
-    grant.projectedUpperMicroUSD <= 4500000 &&
+    grant.projectedUpperMicroUSD <= monthlyBackupBudgetAt(now).stopMicroUSD &&
     Number.isSafeInteger(q.downloadRemainingBytes) &&
     q.downloadRemainingBytes <= grant.authorizedDownloadBytes &&
     q.b2?.storageCapUSD === 0 && Number.isFinite(q.b2.downloadCapUSD) &&

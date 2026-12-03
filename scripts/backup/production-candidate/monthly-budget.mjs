@@ -8,6 +8,19 @@ export const MONTHLY_BACKUP_BUDGET = Object.freeze({
   stopMicroUSD: 4500000,
   alertMicroUSD: 3750000,
 });
+const DECEMBER_2026_BACKUP_BUDGET = Object.freeze({
+  authorizedMicroUSD: 6000000,
+  stopMicroUSD: 5400000,
+  alertMicroUSD: 4500000,
+});
+
+// Owner-approved exception, scoped to the ledger's UTC month, never request input.
+export function monthlyBackupBudgetAt(at = Date.now()) {
+  check(Number.isFinite(at), "monthly_budget_time_required");
+  return new Date(at).toISOString().slice(0, 7) === "2026-12"
+    ? DECEMBER_2026_BACKUP_BUDGET
+    : MONTHLY_BACKUP_BUDGET;
+}
 const amount = (value) => Number.isSafeInteger(value) && value >= 0;
 
 // Conservatively charge every byte; do not depend on a free egress allowance.
@@ -25,6 +38,7 @@ export function uploadStorageReserveMicroUSD(bytes) {
 
 // Read the account ledger, not just the last production operation's receipt.
 export async function readMonthlyBackupBudget(storage, now = Date.now()) {
+  const limits = monthlyBackupBudgetAt(now);
   const month = new Date(now).toISOString().slice(0, 7);
   const state = await storage.get("monthly-backup-budget/" + month);
   if (!state) {
@@ -42,16 +56,16 @@ export async function readMonthlyBackupBudget(storage, now = Date.now()) {
     month,
     snapshotAtUTC: new Date(now).toISOString(),
     admission: await readMonthlyAdmission(storage, now),
-    status: projected >= MONTHLY_BACKUP_BUDGET.stopMicroUSD
+    status: projected >= limits.stopMicroUSD
       ? "blocked_before_ceiling"
       : "account_budget_observed",
     projectedUpperMicroUSD: projected,
     reservedMicroUSD: state.reservedMicroUSD,
     observedSpendUpperMicroUSD: state.observedSpendUpperMicroUSD,
-    earlyAlertRequired: projected >= MONTHLY_BACKUP_BUDGET.alertMicroUSD,
+    earlyAlertRequired: projected >= limits.alertMicroUSD,
     remainingBeforeStopMicroUSD: Math.max(
       0,
-      MONTHLY_BACKUP_BUDGET.stopMicroUSD - projected,
+      limits.stopMicroUSD - projected,
     ),
   };
 }
@@ -62,6 +76,7 @@ export async function reserveMonthlyBackupBudget(
   now = Date.now(),
   { requireAdmission = false } = {},
 ) {
+  const limits = monthlyBackupBudgetAt(now);
   const observed = Date.parse(request?.observedAtUTC);
   const fromLedger = request?.source === "account_ledger";
   check(
@@ -82,7 +97,7 @@ export async function reserveMonthlyBackupBudget(
   );
   const month = new Date(now).toISOString().slice(0, 7);
   check(request.monthUTC === month, "monthly_budget_month_mismatch");
-  return storage.transaction(async (tx) => {
+  return await storage.transaction(async (tx) => {
     if (fromLedger && !(await readMonthlyAdmission(tx, now)).ready) {
       return {
         execute: false,
@@ -131,7 +146,7 @@ export async function reserveMonthlyBackupBudget(
       request.forecastMicroUSD;
     check(amount(projected), "monthly_budget_overflow");
     state.observedSpendUpperMicroUSD = observedUpper;
-    if (projected > MONTHLY_BACKUP_BUDGET.stopMicroUSD) {
+    if (projected > limits.stopMicroUSD) {
       // Persist a higher billing observation even when refusing the operation.
       // A subsequent lower report must not reopen the available budget.
       await tx.put(key, state);
@@ -157,8 +172,8 @@ export async function reserveMonthlyBackupBudget(
       status: "reserved",
       month,
       projectedUpperMicroUSD: projected,
-      earlyAlertRequired: projected >= MONTHLY_BACKUP_BUDGET.alertMicroUSD,
-      remainingBeforeStopMicroUSD: MONTHLY_BACKUP_BUDGET.stopMicroUSD -
+      earlyAlertRequired: projected >= limits.alertMicroUSD,
+      remainingBeforeStopMicroUSD: limits.stopMicroUSD -
         projected,
     };
   });

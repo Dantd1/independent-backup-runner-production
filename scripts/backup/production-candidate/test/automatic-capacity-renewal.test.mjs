@@ -1,0 +1,339 @@
+// Async storage and provider fixtures retain the real promise boundary.
+// deno-lint-ignore-file require-await
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  createAutomaticCapacityRenewal,
+  dispatchWithCapacityRenewal,
+} from "../automatic-capacity-renewal.mjs";
+import {
+  AUTOMATIC_INTERVAL_MS,
+  createAutomaticDispatch,
+} from "../automatic-dispatch.mjs";
+import { fixture } from "../fixture.mjs";
+
+function setup() {
+  let at = Date.parse("2026-11-30T14:00:00Z"),
+    tail = Promise.resolve(),
+    inside = false,
+    posts = 0;
+  const data = new Map(), events = [];
+  const view = (m) => ({
+    get: async (k) => structuredClone(m.get(k)),
+    put: async (k, v) => m.set(k, structuredClone(v)),
+    delete: async (k) => m.delete(k),
+  });
+  const storage = {
+    ...view(data),
+    transaction(fn) {
+      const p = tail.then(async () => {
+        const copy = new Map(structuredClone([...data]));
+        inside = true;
+        try {
+          const r = await fn(view(copy));
+          data.clear();
+          for (const x of copy) data.set(...x);
+          return r;
+        } finally {
+          inside = false;
+        }
+      });
+      tail = p.catch(() => {});
+      return p;
+    },
+  };
+  data.set("success-health", {
+    completedAt: new Date(at - AUTOMATIC_INTERVAL_MS).toISOString(),
+  });
+  data.set("monthly-backup-budget/2026-11", {
+    version: 2,
+    month: "2026-11",
+    observedSpendUpperMicroUSD: 1000000,
+    reservedMicroUSD: 1000,
+    reservationCount: 1,
+  });
+  data.set("monthly-backup-admission/2026-11", {
+    version: 1,
+    month: "2026-11",
+    validUntilUTC: "2026-12-01T00:00:00Z",
+  });
+  const capacity = () => ({
+    version: 1,
+    observedAt: new Date(at).toISOString(),
+    allParticipantsIncluded: true,
+    allProvidersIncluded: true,
+    otherCostUpperMicroUSD: 1000,
+    quota: fixture(at).quota,
+  });
+  data.set("automatic/capacity", capacity());
+  const env = {
+    AUTOMATIC_CAPACITY_RENEWAL_ENABLED: "true",
+    CAPTURE_ENABLED: "true",
+    AUTOMATIC_DISPATCH_ENABLED: "true",
+    BACKUP_REPOSITORY: "Dantd1/independent-backup-runner-production",
+    AUTOMATIC_WORKFLOW_REF: "automation",
+    GITHUB_DISPATCH_TOKEN: "synthetic-test-only-token",
+    GITHUB_DISPATCH_EXPIRES_AT: "2026-12-02T00:00:00Z",
+  };
+  const automatic = createAutomaticDispatch(storage, {
+    now: () => at,
+    randomUUID: () => "11111111-1111-4111-8111-111111111111",
+  });
+  const sources = Object.fromEntries(
+    ["b2", "supabase", "github", "cloudflare"].map((name) => [name, {
+      supported: true,
+      collect: async () => {
+        assert.equal(inside, false);
+        const parent = data.get("automatic-renewal/active");
+        assert.equal(
+          data.get("automatic-renewal/operation/" + parent)?.source,
+          name,
+        );
+        events.push(name);
+        return {
+          verified: true,
+          allParticipantsIncluded: true,
+          observedAt: new Date(at).toISOString(),
+        };
+      },
+    }]),
+  );
+  const admit = async () => {
+    assert.equal(inside, false);
+    events.push("admit");
+    await storage.put("automatic/capacity", capacity());
+    await storage.delete("capacity/blocked");
+    return {
+      status: "capacity_admitted",
+      observedAt: new Date(at).toISOString(),
+    };
+  };
+  const renewal = createAutomaticCapacityRenewal(storage, env, {
+    automatic,
+    sources,
+    admit,
+    now: () => at,
+  });
+  const stub = {
+    renewAutomaticCapacity: () => renewal.renew(),
+    prepareAutomatic: () => {
+      events.push("prepare_dispatch");
+      return automatic.prepare();
+    },
+    recordAutomaticDispatch: (r) => automatic.dispatched(r),
+    recordAutomaticProblem: (r) => storage.put("automatic/problem", r),
+  };
+  const options = {
+    now: () => at,
+    fetcher: async () => {
+      posts++;
+      events.push("post");
+      return new Response(null, { status: 204 });
+    },
+  };
+  return {
+    data,
+    storage,
+    events,
+    env,
+    automatic,
+    sources,
+    admit,
+    renewal,
+    stub,
+    options,
+    posts: () => posts,
+    advance: (n) => at += n,
+    now: () => at,
+  };
+}
+test("renewal precedes exactly one dispatch and preserves ledger, sources run outside transactions", async () => {
+  const f = setup(),
+    ledger = structuredClone(f.data.get("monthly-backup-budget/2026-11"));
+  const r = await dispatchWithCapacityRenewal(f.env, f.stub, f.options);
+  assert.equal(r.status, "automatic_dispatch_accepted");
+  assert.equal(f.posts(), 1);
+  assert.deepEqual(f.events, [
+    "b2",
+    "supabase",
+    "github",
+    "cloudflare",
+    "admit",
+    "prepare_dispatch",
+    "post",
+  ]);
+  assert.deepEqual(f.data.get("monthly-backup-budget/2026-11"), ledger);
+  await dispatchWithCapacityRenewal(f.env, f.stub, f.options);
+  assert.equal(f.posts(), 1);
+});
+for (
+  const mode of [
+    "disabled",
+    "not_due",
+    "monthly_expired",
+    "ceiling",
+    "pending",
+    "missing_supabase",
+    "unsupported_supabase",
+  ]
+) {
+  test(
+    "renewal rejects " + mode + " before any provider or dispatch",
+    async () => {
+      const f = setup();
+      if (mode === "disabled") {
+        f.env.AUTOMATIC_CAPACITY_RENEWAL_ENABLED = "false";
+      }
+      if (mode === "not_due") {
+        f.data.set("success-health", {
+          completedAt: new Date(f.now()).toISOString(),
+        });
+      }
+      if (mode === "monthly_expired") {
+        f.data.delete(
+          "monthly-backup-admission/2026-11",
+        );
+      }
+      if (mode === "ceiling") {
+        f.data.get("monthly-backup-budget/2026-11")
+          .reservedMicroUSD = 3500000;
+      }
+      if (mode === "pending") {
+        f.data.set("automatic/pending", { phase: "uncertain" });
+      }
+      if (mode === "missing_supabase") delete f.sources.supabase;
+      if (mode === "unsupported_supabase") f.sources.supabase.supported = false;
+      const r = await dispatchWithCapacityRenewal(f.env, f.stub, f.options);
+      assert.notEqual(r.ready, true);
+      assert.deepEqual(f.events, []);
+      assert.equal(f.posts(), 0);
+      assert.equal(f.data.has("automatic/count/2026-11"), false);
+    },
+  );
+}
+for (
+  const mode of ["stale", "failure", "future", "unverified", "wrong_coverage"]
+) {
+  test(
+    "source " + mode + " blocks old valid capacity and latches without retry",
+    async () => {
+      const f = setup();
+      f.sources.supabase.collect = async () => {
+        f.events.push("supabase");
+        if (mode === "failure") {
+          throw Error("private provider response must not escape");
+        }
+        return {
+          verified: mode !== "unverified",
+          allParticipantsIncluded: mode !== "wrong_coverage",
+          observedAt: new Date(
+            f.now() + (mode === "future" ? 1 : mode === "stale" ? -1800001 : 0),
+          ).toISOString(),
+        };
+      };
+      await dispatchWithCapacityRenewal(f.env, f.stub, f.options);
+      assert.equal(f.posts(), 0);
+      assert.deepEqual(f.events, ["b2", "supabase"]);
+      assert(f.data.has("capacity/blocked"));
+      assert(f.data.has("automatic-renewal/active"));
+      await assert.rejects(
+        f.automatic.prepare(),
+        (e) => e.safeCode === "automatic_capacity_refresh_failed",
+      );
+      const r = await dispatchWithCapacityRenewal(f.env, f.stub, f.options);
+      assert.equal(f.posts(), 0);
+      assert.deepEqual(f.events, ["b2", "supabase"]);
+      assert(!JSON.stringify(r).includes("private provider response"));
+    },
+  );
+}
+test("expired oldest source after later reads refuses admission", async () => {
+  const f = setup();
+  f.sources.cloudflare.collect = async () => {
+    f.events.push("cloudflare");
+    f.advance(1800001);
+    return {
+      verified: true,
+      allParticipantsIncluded: true,
+      observedAt: new Date(f.now()).toISOString(),
+    };
+  };
+  await dispatchWithCapacityRenewal(f.env, f.stub, f.options);
+  assert.equal(f.posts(), 0);
+  assert(!f.events.includes("admit"));
+});
+test("inspection does not create intent/count or require old capacity", async () => {
+  const f = setup();
+  f.data.delete("automatic/capacity");
+  const before = structuredClone([...f.data]);
+  assert.equal((await f.automatic.inspectForRenewal()).execute, true);
+  assert.deepEqual([...f.data], before);
+});
+test("admission failure latches and cannot fall back to previous capacity", async () => {
+  const f = setup();
+  const renewal = createAutomaticCapacityRenewal(f.storage, f.env, {
+    automatic: f.automatic,
+    sources: f.sources,
+    admit: async () => {
+      throw Error("private");
+    },
+    now: f.now,
+  });
+  f.stub.renewAutomaticCapacity = () => renewal.renew();
+  await dispatchWithCapacityRenewal(f.env, f.stub, f.options);
+  assert.equal(f.posts(), 0);
+  assert(f.data.has("capacity/blocked"));
+});
+
+test("monthly renewal attempt limit prevents more provider IO", async () => {
+  const f = setup();
+  f.data.set("automatic-renewal/count/2026-11", 62);
+  await dispatchWithCapacityRenewal(f.env, f.stub, f.options);
+  assert.deepEqual(f.events, []);
+  assert.equal(f.posts(), 0);
+});
+
+test("monthly admission expiring during collection prevents admission and dispatch", async () => {
+  const f = setup();
+  f.sources.cloudflare.collect = async () => {
+    f.events.push("cloudflare");
+    f.data.delete("monthly-backup-admission/2026-11");
+    return {
+      verified: true,
+      allParticipantsIncluded: true,
+      observedAt: new Date(f.now()).toISOString(),
+    };
+  };
+  await dispatchWithCapacityRenewal(f.env, f.stub, f.options);
+  assert(!f.events.includes("admit"));
+  assert.equal(f.posts(), 0);
+});
+
+test("concurrent cron events do not duplicate renewal or dispatch", async () => {
+  const f = setup();
+  let started, release;
+  const beginning = new Promise((r) => started = r),
+    waiting = new Promise((r) => release = r);
+  f.sources.b2.collect = async () => {
+    f.events.push("b2");
+    started();
+    await waiting;
+    return {
+      verified: true,
+      allParticipantsIncluded: true,
+      observedAt: new Date(f.now()).toISOString(),
+    };
+  };
+  const first = dispatchWithCapacityRenewal(f.env, f.stub, f.options);
+  await beginning;
+  const second = await dispatchWithCapacityRenewal(f.env, f.stub, f.options);
+  assert.equal(
+    second.code,
+    "automatic_capacity_renewal_requires_reconciliation",
+  );
+  release();
+  await first;
+  assert.equal(f.posts(), 1);
+  assert.equal(f.events.filter((n) => n === "b2").length, 1);
+  assert.equal(f.data.get("automatic-renewal/count/2026-11"), 1);
+});

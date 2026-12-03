@@ -1,0 +1,150 @@
+# Isolated production backup preparation candidate
+
+Updated 2026-11-27: [executable review entries and deployment artifacts](REVIEW.md)
+are now present. The original preparation CLI remains restricted; the separate
+commissioning/recovery CLIs require explicit scope, capacity and operation gates.
+They passed synthetic/local native tests, not a production capture or activation.
+The historical preparation notes below do not override the current review gates.
+
+This package contains scope/cost gates, source/database protocol adapters,
+authenticated HTTP/B2 clients and encrypted archive write/restore functions.
+The HTTP/B2 clients were tested only against localhost fixtures with synthetic
+keys, including persistent ciphertext and a new recovery process. It does **not**
+contain a deployed export endpoint, credential installer or activated schedule.
+Commissioning/recovery commands exist only behind the gates in REVIEW.md. It must not
+be represented as an operational production backup implementation.
+
+`sources.mjs` implements a read-only Storage/R2/KV protocol adapter with an
+explicitly injected transport. It checks exporter identity, resource and expiry,
+budgets metadata and object reads, rejects redirects/errors/duplicates/unsafe
+paths, verifies sizes/etags, recatalogs and rereads KV values to detect drift.
+It discards plaintext after verification and does not persist a backup or certify
+an atomic snapshot. Tests supply synthetic Response objects: no HTTP requests.
+`database.mjs` now implements snapshot transaction orchestration and a strict
+privilege audit for an injected SQL connection/dump transport. `integrated.mjs`
+joins that adapter to Storage/R2/KV reads and a verified encrypted memory archive.
+Tests use a synthetic SQL driver, dump and object transport. Plaintext is cleared
+after consumption; failures prevent simulated commit. This is not native database
+or real B2 persistence validation. `http.mjs`, `b2.mjs` and `archive.mjs` add the
+authenticated, bounded transport and archive persistence protocol.
+`exporters.mjs` adds portable HMAC handlers and SQL/Storage/R2/KV source adapters;
+`native.mjs` supplies the pinned-major PostgreSQL client executor, verified TLS
+configuration, audited snapshot dump, bounded process lifetime and role metadata.
+`capture.mjs` joins these components with measured-budget gates and encrypted
+persistence. Prepared handlers and runtime are tested locally, not installed.
+Restricted live credentials/destination, remote TLS/provider proof and real
+escrow recovery remain missing. Metadata for
+the Storage exporter must additionally include its private project marker;
+the existing staging exporter is deliberately not compatible or modified.
+
+The existing staging package is unchanged. Do not replace its project reference
+or weaken its guards to capture production. This candidate keeps trusted
+production/staging anchors separate and rejects crossed sources, destination
+prefix/bucket, issuer references, dispatch repository and recipient reference.
+It rejects application writes and unapproved native PUBLIC capabilities.
+
+`batches.mjs` and `incremental.mjs` add bounded, deterministic binary packs and
+self-contained snapshot manifests with pinned B2 file versions. Unchanged
+Storage/R2 packs use metadata probes and retention verification/extension;
+KV values are read and rechecked, and the database receives a fresh snapshot.
+The unattended writer requires only the public age recipient and an explicit
+immutable key-version identifier, not the private recovery identity or an
+additional index credential. Catalog/data hashes identify packs; no credential
+fingerprints are written. Old archive formats remain supported separately.
+
+The default batch layout is now `separated-mutable-v1`: Storage/R2 retain their
+deterministic file partitions; KV, configuration and database records each have
+their own family, still split by the existing byte/header limits. A KV or
+configuration edit cannot invalidate a file pack. New manifests label the layout,
+and the writer/restorer verify that no pack mixes families. The pack wire format,
+catalog digest and file-only identities are unchanged; unlabelled legacy mixed
+snapshots remain readable. Old mixed packs may need one bounded rebuild when
+switching the planner: do not delete them while an older snapshot references them.
+This is a local candidate change, not an update of the active staging runner.
+Configuration records supplied to the planner are covered; production collection,
+deployment wiring and source permissions remain separate pending work.
+
+`recovery-cache.mjs` adds local, resumable recovery preparation. It persists
+validated ciphertext only, plus nonsecret scope/usage controls. Immutable file
+versions can be reused when switching to a newer committed manifest; the whole
+new database is downloaded, never assembled from partial dumps. A fresh zero-cost
+window is required before network reads; charges are reserved in the cache's
+daily ledger before I/O, including a control allowance, without refunding failed
+requests. This ledger serializes this cache only, not the shared B2 account or
+other executors. Provider caps, fresh account/monthly allowances and a bounded
+read-only transport remain prerequisites; calendar rollover is not authorization.
+
+Preparation calls the existing archive verifier with a no-op consumer. It pauses
+without application restoration when the daily window cannot fit the next pack.
+Final recovery accepts only the offline cache, verifies the entire selected
+snapshot before invoking the consumer, and checks database age at most 24h before
+and after consumption. No cache miss falls back to B2. The consumer must still
+target a separately guarded isolated environment; this API does not certify a
+native application/service restore or RPO/RTO. No Windows password entry,
+scheduler or operational recovery kit is installed here; executable review
+commands are described in REVIEW.md.
+
+Isolated staging APIs are separate from `productionContract`: `staging-target.mjs`,
+`staging-sources.mjs` and `staging-integrated.mjs`, plus explicit staging factories
+for the native client, B2 and batch archive. They allow only the fixed staging
+resources and a unique `staging/candidate-integrated-v1/<uuid>/` destination.
+No health marker or schedule is written. The integrated rehearsal captures a
+bounded complete database and an explicitly representative Storage/R2/KV sample;
+it never certifies full file coverage. Existing staging readers can be reused
+without changing their issuer scopes; writes stay within the new run prefix.
+Production entry points retain their original independent checks.
+
+The current package contains non-secret staging isolation identifiers. It does
+not include operational secret values or data and has not been authorized for
+public publication. Local protected input/runner scripts remain outside it.
+
+Byte/storage/Class B/C forecasts are checked before payload uploads. A forecast
+that cannot fit the current free window fails closed. Runtime B2 counters also
+stop at the configured per-class plan. Shared account usage must still be freshly
+observed and coordinated before any real run. Reused packs are not fully
+downloaded/decrypted every capture; their full checksums and content are verified
+during restore. Never equate metadata reuse with a new full physical readback.
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+npm test
+npm run simulate
+node run.mjs preflight path/to/private-preparation-config.json
+```
+
+The default fixture has generic synthetic IDs. No secret value is required or
+accepted as configuration. Simulated keys live only in process memory. CLI logs
+contain status/codes and aggregates, never configuration or object contents. The
+simulated database/Storage/R2/KV/configuration records are encrypted and read
+back before committing a synthetic success marker. Missing retention, source
+drift or corrupted ciphertext must prevent success.
+
+Preflight requires current (30-minute) B2/Supabase/Cloudflare allowance
+observations, measured planned bytes and retention growth, an isolated public
+standard Ubuntu runner without Actions artifacts/cache, zero-spend B2 caps,
+included egress and sufficient download allowance. Unknown or stale evidence
+blocks preparation approval; even a successful preflight does not enable live
+capture.
+
+`workflow.example.yml` is a manual self-test-only template, not installed. A
+dedicated repository prevents the staging dispatch token from accessing a
+production workflow. Public publication requires separate approval. Include only
+the generic files in this directory; exclude live configuration, inventories,
+credentials, backups and reports. Standard public Actions compute is free;
+private or larger runners and artifact/cache storage require separate checks.
+
+Before future live readiness: implement/review isolated provider connectors and
+deployment wiring; validate the prepared exporters/executor and HTTP/B2 modules against an authorized remote
+destination; verify quotas and actual retention volume; authorize and issue only
+necessary scoped access; prove escrow recovery; perform one authorized capture
+and isolated restore; verify the independent monitor. Real production operations
+require separate release authorization. Do not reuse staging dispatch or data
+credentials. Do not copy this preparation package into the recovery kit as if it
+had passed a real production recovery. RTO certification remains deferred.
+
+## Entrada do cache para staging
+
+`openStagingRecoveryCache`, `prepareStagingBatchRecoveryCache` e
+`restoreCachedStagingBatchSnapshot` usam a allowlist fixa de staging e o mesmo
+controle de cache/janela/idade. Nao substituem a rotina operacional. Estado e
+limites em `docs/backup-runner/staging-cache-integration-2026-11-26.md` no repo.

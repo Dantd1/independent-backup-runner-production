@@ -5,6 +5,10 @@ import { runProductionOperation } from "./operational.mjs";
 import { createB2HealthPublisherDestination } from "./b2.mjs";
 import { productionContract, validateBindings } from "./policy.mjs";
 import { requireSafe as check } from "./http.mjs";
+import {
+  CAPTURE_HEALTH_UPLOAD_BYTES,
+  CAPTURE_PAYLOAD_UPLOAD_BYTES,
+} from "./capture-limits.mjs";
 
 export function createHealthPublisher(
   config,
@@ -86,6 +90,7 @@ export async function runRecurringProductionCapture(
   if (dispatchId) {
     check(
       execution.limits.maxDumpBytes <= 64 * 1048576 &&
+        execution.limits.maxUploadBytes <= CAPTURE_PAYLOAD_UPLOAD_BYTES &&
         execution.limits.sourceLimits.maxBytes <= 64 * 1048576,
       "automatic_capture_profile_exceeded",
     );
@@ -98,7 +103,8 @@ export async function runRecurringProductionCapture(
     leaseMs: 25 * 60000,
     maxDestinationBytes,
     // Health is a separate bounded upload after capture; reserve its storage too.
-    maxUploadBytes: execution.limits.maxUploadBytes + 65536,
+    maxUploadBytes: execution.limits.maxUploadBytes +
+      CAPTURE_HEALTH_UPLOAD_BYTES,
     maxSourceRequests: execution.limits.sourceLimits.maxRequests,
     budget: env?.SHARED_BUDGET_MODE === "ledger"
       ? {

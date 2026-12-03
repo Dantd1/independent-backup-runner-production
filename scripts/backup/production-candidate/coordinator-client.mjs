@@ -1,4 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
+import { Buffer } from "node:buffer";
 import { requireSafe as check } from "./http.mjs";
 import { limitedBody } from "./limited-body.mjs";
 export function createCoordinatorClient(
@@ -55,9 +56,10 @@ export function createCoordinatorClient(
         throw Object.assign(Error("coordinator_remote_denied"), {
           safeCode: "coordinator_remote_denied",
           remoteStatus: response.status,
-          remoteCode: /^[a-z_]{1,100}$/.test(result.code || result.status || "")
-            ? (result.code || result.status)
-            : undefined,
+          remoteCode:
+            /^[a-z0-9_]{1,100}$/.test(result.code || result.status || "")
+              ? (result.code || result.status)
+              : undefined,
         });
       }
       return result;

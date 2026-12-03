@@ -10,6 +10,7 @@ import {
 import { assessProductionBackupHealth } from "./recurring-readiness.mjs";
 import { createMonitorOutbox } from "./monitor-outbox.mjs";
 import { bindAutomaticClaim } from "./automatic-dispatch.mjs";
+import { createFinancialCaptureBudget } from "./financial-envelope.mjs";
 const id = (v) => typeof v === "string" && /^[a-z0-9-]{1,100}$/.test(v);
 const count = (v) => Number.isSafeInteger(v) && v > 0;
 export const MAX_LEASE_MS = 25 * 60000;
@@ -25,6 +26,7 @@ export function createBackupCoordinator(
     initialDatabaseCapturedAt,
     requireMonthlyAdmission = false,
     requireAutomaticDispatch = false,
+    financialPolicy,
   } = {},
 ) {
   check(
@@ -95,28 +97,67 @@ export function createBackupCoordinator(
         if (previousPoint > 0 && at - previousPoint < 12 * 3600000) {
           return { execute: false, status: "twelve_hour_interval_not_elapsed" };
         }
-        const automaticCapacity = requireAutomaticDispatch
-          ? await bindAutomaticClaim(tx, request, at)
+        // Trusted constructor policy only; a runner cannot choose prices or protection.
+        const configuredFinancialPolicy = typeof financialPolicy === "function"
+          ? financialPolicy()
+          : financialPolicy;
+        const financial = configuredFinancialPolicy !== undefined
+          ? createFinancialCaptureBudget(
+            { transaction: (fn) => fn(tx) },
+            configuredFinancialPolicy.profile,
+            configuredFinancialPolicy.cloudflarePolicy,
+            { ...configuredFinancialPolicy.options, now },
+          )
           : undefined;
-        const budget = await reserveMonthlyBackupBudget(
-          {
-            transaction: (fn) => fn(tx),
-          },
-          {
-            ...request.budget,
+        if (financial) {
+          const limits = financial.plan.limits;
+          check(
+            Number.isSafeInteger(request.maxUploadBytes) &&
+              request.maxUploadBytes <= limits.uploadBytesPerAttempt &&
+              request.maxDestinationBytes <= limits.b2ReadBytesPerAttempt &&
+              request.maxSourceRequests <= 1024,
+            "financial_capture_profile_exceeded",
+          );
+        }
+        const automaticCapacity = requireAutomaticDispatch
+          ? await bindAutomaticClaim(tx, request, at, {
+            validateOnly: Boolean(financial),
+          })
+          : undefined;
+        if (financial && automaticCapacity) {
+          check(
+            automaticCapacity.otherCostUpperMicroUSD <=
+              financial.plan.limits.otherMicroUSDPerAttempt,
+            "financial_current_forecast_exceeds_profile",
+          );
+        }
+        const budget = financial
+          ? await financial.reserve({
+            operationId: request.operationId,
             participant: "production",
-            requestId: request.operationId,
-            forecastMicroUSD: downloadCostUpperMicroUSD(
-              request.maxDestinationBytes + 2 * 1024 * 1024,
-            ) + uploadStorageReserveMicroUSD(request.maxUploadBytes ?? 0) +
-              (automaticCapacity?.otherCostUpperMicroUSD ?? 0),
-          },
-          at,
-          { requireAdmission: requireMonthlyAdmission },
-        );
+          })
+          : await reserveMonthlyBackupBudget(
+            {
+              transaction: (fn) => fn(tx),
+            },
+            {
+              ...request.budget,
+              participant: "production",
+              requestId: request.operationId,
+              forecastMicroUSD: downloadCostUpperMicroUSD(
+                request.maxDestinationBytes + 2 * 1024 * 1024,
+              ) + uploadStorageReserveMicroUSD(request.maxUploadBytes ?? 0) +
+                (automaticCapacity?.otherCostUpperMicroUSD ?? 0),
+            },
+            at,
+            { requireAdmission: requireMonthlyAdmission },
+          );
         if (!budget.execute) {
           await tx.put("budget-status", { ...budget, at });
           return budget;
+        }
+        if (financial && requireAutomaticDispatch) {
+          await bindAutomaticClaim(tx, request, now());
         }
         const lease = {
           operationId: request.operationId,
@@ -256,7 +297,8 @@ export function createBackupCoordinator(
     async monitorState() {
       const lease = await storage.get("active-operation");
       const pending = await storage.get("automatic/pending");
-      const problem = await storage.get("automatic/problem");
+      const problem = await storage.get("automatic/problem") ??
+        await storage.get("capacity/blocked");
       const success = await storage.get("success-health");
       const dispatchFailed = pending && !pending.operationId &&
         (["denied", "uncertain"].includes(pending.phase) ||

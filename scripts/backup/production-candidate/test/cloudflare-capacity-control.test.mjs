@@ -1,0 +1,287 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { CAPACITY_ACCOUNT } from "../cloudflare-capacity-reader.mjs";
+import {
+  CAPACITY_METRICS,
+  cloudflareQuotaFromObservation,
+  collectCloudflareCapacity,
+  integrateCloudflareCapacity,
+} from "../cloudflare-capacity-control.mjs";
+import { fixture } from "../fixture.mjs";
+import { validateAutomaticCapacity } from "../automatic-dispatch.mjs";
+
+const at = Date.parse("2026-11-29T12:00:00Z");
+const observedAt = new Date(at).toISOString();
+const issuerId = "a".repeat(32);
+const token = "synthetic-reader-value".repeat(3);
+const account = () => ({
+  accountTag: CAPACITY_ACCOUNT,
+  r2: [{ sum: { requests: 10 } }],
+  kv: ["read", "list"].map((actionType) => ({
+    dimensions: { actionType },
+    sum: { requests: 5 },
+  })),
+  workers: [{ sum: { requests: 20, cpuTimeUs: 1001 } }],
+});
+function collector(change = () => {}) {
+  const calls = [];
+  const fetcher = (url, init) => {
+    calls.push({ url, method: init.method });
+    assert.equal(init.redirect, "manual");
+    let data;
+    if (url.endsWith("/verify")) {
+      data = {
+        success: true,
+        result: {
+          id: issuerId,
+          status: "active",
+          expires_on: "2026-12-01T00:00:00Z",
+        },
+      };
+    } else if (url.endsWith("/graphql")) {
+      const body = JSON.parse(init.body);
+      assert.equal(body.variables.accountTag, CAPACITY_ACCOUNT);
+      assert(!body.query.includes("bucketName"));
+      assert(!body.query.includes("namespaceId"));
+      data = { data: { viewer: { accounts: [account()] } } };
+    } else data = { success: true, result: { unknownBillingLayout: [] } };
+    change(data, url, calls.length);
+    return Response.json(data);
+  };
+  return { calls, fetcher };
+}
+async function sample() {
+  return await collectCloudflareCapacity(token, {
+    issuerId,
+    now: () => at,
+    ...collector(),
+  });
+}
+function policy() {
+  return {
+    verified: true,
+    accountId: CAPACITY_ACCOUNT,
+    observedAt,
+    allParticipantsIncluded: true,
+    metrics: Object.fromEntries(CAPACITY_METRICS.map((m) => [m, {
+      window: "day",
+      since: "2026-11-29T00:00:00.000Z",
+      limit: 1000,
+      pendingUpper: 100,
+      planned: 10,
+    }])),
+    costForecast: {
+      allProvidersIncluded: true,
+      observedAt,
+      upperMicroUSD: 1000,
+    },
+  };
+}
+function base() {
+  return {
+    version: 1,
+    observedAt,
+    allParticipantsIncluded: true,
+    allProvidersIncluded: false,
+    quota: fixture(at).quota,
+  };
+}
+test("fixed four reads collect account-wide windows; R2 upper bound and CPU round up", async () => {
+  const f = collector();
+  const result = await collectCloudflareCapacity(token, {
+    issuerId,
+    now: () => at,
+    ...f,
+  });
+  assert.equal(result.requests, 4);
+  assert.equal(f.calls.length, 4);
+  assert(f.calls.every((c) => !c.url.includes("/workers/scripts")));
+  assert.equal(result.usage.month.r2ClassA, 10);
+  assert.equal(result.usage.month.r2ClassB, 10);
+  assert.equal(result.usage.day.workerCpuMs, 2);
+  assert.equal(result.billingMetricsParsed, false);
+  assert.equal(result.allProviderCapacityReady, false);
+  assert(!JSON.stringify(result).includes(token));
+});
+test("capacity reaches the existing automatic gate only with all other current providers", async () => {
+  const b = base(), before = structuredClone(b);
+  const p = policy();
+  const result = integrateCloudflareCapacity(b, await sample(), p, at);
+  assert.equal(validateAutomaticCapacity(result, at), result);
+  assert.equal(result.quota.cloudflare.remaining.r2ClassA, 890);
+  assert.deepEqual(b, before);
+  assert.equal(result.otherCostUpperMicroUSD, 1000);
+  assert(!("captureEnabled" in result));
+  assert(!("scheduleEnabled" in result));
+});
+
+test("December queries retain the November billing-cycle portion, without extra requests", async () => {
+  const december = Date.parse("2026-12-01T12:00:00Z"),
+    since = "2026-11-21T00:00:00.000Z";
+  const seen = [];
+  const f = collector((data) => {
+    if (data.result?.expires_on) {
+      data.result.expires_on = "2027-01-01T00:00:00Z";
+    }
+  });
+  const result = await collectCloudflareCapacity(token, {
+    issuerId,
+    now: () => december,
+    billingCycleStartUTC: since,
+    fetcher: (url, init) => {
+      seen.push({ url, body: init.body ? JSON.parse(init.body) : undefined });
+      return f.fetcher(url, init);
+    },
+  });
+  assert.equal(result.windows.month, since);
+  assert.equal(result.windows.day, "2026-12-01T00:00:00.000Z");
+  assert.equal(new URL(seen[1].url).searchParams.get("since"), since);
+  assert.equal(seen[3].body.variables.since, since);
+  assert.equal(result.requests, 4);
+});
+
+test("unverified, future or obsolete cycle boundaries fail before any provider read", async () => {
+  for (
+    const start of [
+      "invalid",
+      "2026-12-01T00:00:00.000Z",
+      "2026-10-01T00:00:00.000Z",
+      "2026-11-31T00:00:00.000Z",
+    ]
+  ) {
+    const f = collector();
+    await assert.rejects(
+      collectCloudflareCapacity(token, {
+        issuerId,
+        now: () => at,
+        billingCycleStartUTC: start,
+        ...f,
+      }),
+      /capacity_billing_cycle_start_rejected/,
+    );
+    assert.equal(f.calls.length, 0);
+  }
+});
+test("a new Cloudflare read cannot renew older limits, baseline or other providers", async () => {
+  const o = await sample();
+  for (
+    const target of [
+      "baseline",
+      "b2",
+      "supabase",
+      "github",
+      "limits",
+      "forecast",
+    ]
+  ) {
+    const b = base(), p = policy();
+    const old = new Date(at - 1800001).toISOString();
+    if (target === "baseline") b.observedAt = old;
+    else if (target === "limits") p.observedAt = old;
+    else if (target === "forecast") p.costForecast.observedAt = old;
+    else b.quota[target].observedAt = old;
+    assert.throws(() => integrateCloudflareCapacity(b, o, p, at));
+  }
+  const b = base();
+  b.quota.b2.observedAt = new Date(at - 1000).toISOString();
+  const result = integrateCloudflareCapacity(b, o, policy(), at);
+  assert.equal(result.observedAt, b.quota.b2.observedAt);
+});
+test("missing limits, reserve/forecast, wrong account and period changes fail closed", async () => {
+  const o = await sample();
+  for (
+    const edit of [
+      (p) => delete p.metrics.kvReads,
+      (p) => delete p.metrics.kvLists.pendingUpper,
+      (p) => p.metrics.workerRequests.limit = -1,
+      (p) => p.metrics.workerCpuMs.since = "2026-11-28T00:00:00.000Z",
+      (p) => p.accountId = "b".repeat(32),
+      (p) => p.allParticipantsIncluded = false,
+      (p) => delete p.costForecast,
+    ]
+  ) {
+    const p = policy();
+    edit(p);
+    assert.throws(() => integrateCloudflareCapacity(base(), o, p, at));
+  }
+  assert.throws(() =>
+    cloudflareQuotaFromObservation(o, policy(), at + 86400000)
+  );
+  const p = policy();
+  p.metrics.kvLists.limit = 1;
+  assert.throws(
+    () => integrateCloudflareCapacity(base(), o, p, at),
+    /automatic_capacity_headroom_rejected/,
+  );
+});
+for (
+  const [name, edit] of [
+    ["partial GraphQL errors", (d) => d.errors = [{ message: token }]],
+    [
+      "foreign account",
+      (d) => d.data.viewer.accounts[0].accountTag = "b".repeat(32),
+    ],
+    ["empty dataset", (d) => d.data.viewer.accounts[0].r2 = []],
+    [
+      "truncated dataset",
+      (d) =>
+        d.data.viewer.accounts[0].r2 = Array(128).fill({
+          sum: { requests: 1 },
+        }),
+    ],
+    [
+      "missing CPU",
+      (d) => delete d.data.viewer.accounts[0].workers[0].sum.cpuTimeUs,
+    ],
+    ["missing KV list", (d) => d.data.viewer.accounts[0].kv.pop()],
+    [
+      "unknown KV operation",
+      (d) => d.data.viewer.accounts[0].kv[0].dimensions.actionType = "unknown",
+    ],
+    ["overflow", (d) =>
+      d.data.viewer.accounts[0].r2 = [{
+        sum: { requests: Number.MAX_SAFE_INTEGER },
+      }, { sum: { requests: 1 } }]],
+  ]
+) {
+  test(
+    name + " cannot become available capacity or leak response text",
+    async () => {
+      const f = collector((d, url) => {
+        if (url.endsWith("/graphql")) edit(d);
+      });
+      await assert.rejects(
+        collectCloudflareCapacity(token, { issuerId, now: () => at, ...f }),
+        (e) => !String(e).includes(token),
+      );
+      assert.equal(f.calls.length, 3);
+    },
+  );
+}
+test("revoked/replaced reader stops before billing; redirect and HTTP errors never retry", async () => {
+  const f = collector();
+  await assert.rejects(
+    collectCloudflareCapacity(token, {
+      issuerId: "b".repeat(32),
+      now: () => at,
+      ...f,
+    }),
+    /capacity_collection_identity_rejected/,
+  );
+  assert.equal(f.calls.length, 1);
+  for (const status of [302, 403, 429, 500]) {
+    let calls = 0;
+    await assert.rejects(
+      collectCloudflareCapacity(token, {
+        issuerId,
+        now: () => at,
+        fetcher: () => {
+          calls++;
+          return new Response("hostile " + token, { status });
+        },
+      }),
+      /capacity_collection_provider_denied/,
+    );
+    assert.equal(calls, 1);
+  }
+});

@@ -1,5 +1,6 @@
 import { requireSafe as check } from "./http.mjs";
 import { validateAutomaticCapacity } from "./automatic-dispatch.mjs";
+import { CAPTURE_PAYLOAD_UPLOAD_BYTES } from "./capture-limits.mjs";
 
 // Provider observations come from the authority, never from re-dating E1 input.
 export function prepareAutomaticInput(input, capacity, at = Date.now()) {
@@ -12,7 +13,10 @@ export function prepareAutomaticInput(input, capacity, at = Date.now()) {
   result.config.quota = structuredClone(capacity.quota);
   result.execution.retainUntil = new Date(at + 30 * 86400000).toISOString();
   const limits = result.execution.limits;
-  limits.maxUploadBytes = Math.min(limits.maxUploadBytes, 64 * 1048576);
+  limits.maxUploadBytes = Math.min(
+    limits.maxUploadBytes,
+    CAPTURE_PAYLOAD_UPLOAD_BYTES,
+  );
   limits.maxDestinationBytes = Math.min(
     limits.maxDestinationBytes,
     872 * 1048576,

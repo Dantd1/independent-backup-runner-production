@@ -186,7 +186,7 @@ test("known run binding rejects wrong run and rerun, allows one exact claim", as
   const request = {
     dispatchId: f.dispatchId,
     operationId: "gha-123-1-capture",
-    maxUploadBytes: 64 * 1048576 + 65536,
+    maxUploadBytes: 64 * 1048576,
     maxDestinationBytes: 872 * 1048576,
     maxSourceRequests: 1024,
   };
@@ -265,7 +265,7 @@ test("automatic input refreshes retention from trusted capacity, never mutates b
     Date.parse(result.execution.retainUntil) - f.now(),
     30 * 86400000,
   );
-  assert.equal(result.execution.limits.maxUploadBytes, 64 * 1048576);
+  assert.equal(result.execution.limits.maxUploadBytes, 64 * 1048576 - 65536);
   assert.equal(result.execution.limits.sourceLimits.maxRequests, 1024);
   assert.equal(input.execution.retainUntil, "expired");
   assert.equal(result.config.quota.b2.observedAt, f.config.quota.b2.observedAt);
