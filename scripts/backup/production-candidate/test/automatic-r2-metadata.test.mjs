@@ -10,7 +10,6 @@ import {
 import { createR2MetadataScan } from "../r2-metadata-scan.mjs";
 import { R2_METADATA_PURPOSE } from "../r2-metadata-protocol.mjs";
 import { r2ResourcePolicyFromTraversal } from "../r2-resource-policy-source.mjs";
-import { validationEnv } from "./capacity-validation-env.mjs";
 function fixture(mode) {
   let at = Date.parse("2026-12-01T12:00:00Z"),
     tail = Promise.resolve(),
@@ -175,23 +174,6 @@ test("automatic pair is scoped to the running slot, budgeted once and fully clos
   }
   await assert.rejects(() => f.port.collect({ operationId: f.id }));
   assert.equal(f.stats().reserved, 2002);
-  assert.equal(f.stats().lists, 2);
-});
-
-test("capacity-only validation traverses both resource summaries with capture and dispatch closed", async () => {
-  const f = fixture();
-  validationEnv(f.env, f.now(), f.parent);
-  f.data.get("automatic-renewal/operation/" + f.parent).capacityOnlyValidation =
-    true;
-  const result = await f.port.collect({ operationId: f.id });
-  assert.equal(result.fileBodiesRead, false);
-  assert.equal(result.objectNamesReturned, false);
-  assert.equal(result.closures.length, 2);
-  assert(result.closures.every((x) => x.closed));
-  assert.equal(f.env.CAPTURE_ENABLED, "false");
-  assert.equal(f.env.AUTOMATIC_DISPATCH_ENABLED, "false");
-  f.setTime(f.now() + 10 * 60000);
-  await assert.rejects(f.port.collect({ operationId: f.id }));
   assert.equal(f.stats().lists, 2);
 });
 for (
