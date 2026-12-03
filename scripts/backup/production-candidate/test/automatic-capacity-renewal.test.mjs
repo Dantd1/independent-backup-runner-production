@@ -11,6 +11,7 @@ import {
   createAutomaticDispatch,
 } from "../automatic-dispatch.mjs";
 import { fixture } from "../fixture.mjs";
+import { validationEnv } from "./capacity-validation-env.mjs";
 
 function setup() {
   let at = Date.parse("2026-11-30T14:00:00Z"),
@@ -165,6 +166,48 @@ test("renewal precedes exactly one dispatch and preserves ledger, sources run ou
   assert.deepEqual(f.data.get("monthly-backup-budget/2026-11"), ledger);
   await dispatchWithCapacityRenewal(f.env, f.stub, f.options);
   assert.equal(f.posts(), 1);
+});
+
+test("one authenticated capacity-only validation uses renewal without dispatch or scheduled counters", async () => {
+  const f = setup(), id = validationEnv(f.env, f.now());
+  const financialPolicy = {
+    options: {
+      mode: "spend-cap-protected",
+      sourceProtection: {
+        plan: "Pro",
+        spendCapEnabled: true,
+        allProjectsIncluded: true,
+        organizationRef: "a".repeat(20),
+        coveredItems: ["egress", "edge_function_invocations"],
+        approvalReference: "synthetic",
+        observedAtUTC: new Date(f.now()).toISOString(),
+        validUntilUTC: new Date(f.now() + 3600000).toISOString(),
+        periodEndUTC: new Date(f.now() + 3600000).toISOString(),
+      },
+    },
+  };
+  const renewal = createAutomaticCapacityRenewal(f.storage, f.env, {
+    automatic: f.automatic,
+    sources: f.sources,
+    admit: f.admit,
+    now: f.now,
+    financialPolicy,
+  });
+  assert.equal(
+    (await renewal.renew()).status,
+    "automatic_capacity_renewal_disabled",
+  );
+  assert.equal(f.events.length, 0);
+  const result = await renewal.validate({ operationId: id });
+  assert.equal(result.ready, true);
+  assert.equal(result.capacityOnlyValidation, true);
+  assert.deepEqual(f.events, ["b2", "github", "cloudflare", "admit"]);
+  assert.equal(f.posts(), 0);
+  assert.equal(f.data.get("automatic/pending"), undefined);
+  assert.equal(f.data.get("automatic-renewal/count/2026-11"), undefined);
+  assert.equal(f.data.get("capacity-validation/count/" + id), 1);
+  assert.equal((await renewal.validate({ operationId: id })).ready, false);
+  assert.deepEqual(f.events, ["b2", "github", "cloudflare", "admit"]);
 });
 for (
   const mode of [

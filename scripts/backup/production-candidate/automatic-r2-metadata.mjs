@@ -11,15 +11,19 @@ import {
   R2_METADATA_SELECTOR_HEADER,
 } from "./r2-metadata-endpoints.mjs";
 import { requireSafe as check } from "./http.mjs";
+import {
+  capacityExecutionEnabled,
+  capacityOperationEnabled,
+  capacityValidationActive,
+} from "./capacity-validation-scope.mjs";
 
 const gates = [
   "R2_RESOURCE_POLICY_COLLECTION_ENABLED",
   "R2_METADATA_COORDINATION_ENABLED",
-  "AUTOMATIC_CAPACITY_RENEWAL_ENABLED",
-  "CAPTURE_ENABLED",
-  "AUTOMATIC_DISPATCH_ENABLED",
 ];
-const enabled = (env) => gates.every((name) => env[name] === "true");
+const enabled = (env, at = Date.now()) =>
+  gates.every((name) => env[name] === "true") &&
+  capacityExecutionEnabled(env, at);
 export const AUTOMATIC_R2_EXPORT_BINDINGS = Object.freeze({
   production: "BACKUP_R2_PRODUCTION_EXPORT_SERVICE",
   staging: "BACKUP_R2_STAGING_EXPORT_SERVICE",
@@ -38,14 +42,20 @@ function scopeOf(input) {
   return { slot: m[1], role: m[2], parent: "capacity-auto-" + m[1] };
 }
 async function current(tx, env, parent, now) {
-  check(enabled(env), "r2_auto_disabled");
+  check(
+    enabled(env, now()) && capacityOperationEnabled(env, parent, now()),
+    "r2_auto_disabled",
+  );
   const op = await tx.get("automatic-renewal/operation/" + parent);
   check(
     await tx.get("automatic-renewal/active") === parent &&
       op?.phase === "running" && op.source === "cloudflare" &&
       Number.isSafeInteger(op.at) && op.at <= now() &&
       now() - op.at <= 1800000 &&
-      parent === "capacity-auto-" + Math.floor(op.at / 900000),
+      (capacityValidationActive(env, now())
+        ? op.capacityOnlyValidation === true &&
+          parent === env.CAPACITY_VALIDATION_ID
+        : parent === "capacity-auto-" + Math.floor(op.at / 900000)),
     "r2_auto_active_operation_required",
   );
 }
@@ -69,7 +79,7 @@ export function createAutomaticR2MetadataAuthority(
     const authority = createR2MetadataLeaseAuthority(guarded, {
       accountReference: env.BILLING_ACCOUNT_REFERENCE,
       now,
-      enabled: () => enabled(env),
+      enabled: () => enabled(env, now()),
       resources: {
         [input.resourceId]: {
           environment: scope.role,
@@ -112,7 +122,7 @@ export function createAutomaticR2MetadataPort(storage, env, {
   const leases = authority ??
     createAutomaticR2MetadataAuthority(storage, env, { now });
   const ready = () =>
-    enabled(env) && credentialsReady(env, now()) &&
+    enabled(env, now()) && credentialsReady(env, now()) &&
     typeof leases?.close === "function" &&
     Object.values(AUTOMATIC_R2_EXPORT_BINDINGS).every((name) =>
       typeof env[name]?.fetch === "function"
