@@ -294,11 +294,15 @@ export function integrateCloudflareCapacity(
     at,
   );
   check(
-    result.version === 1 && result.allParticipantsIncluded === true &&
+    [1, 2].includes(result.version) &&
+      result.allParticipantsIncluded === true &&
       fresh(result.observedAt, at),
     "capacity_shared_baseline_required",
   );
-  for (const name of ["b2", "supabase", "github"]) {
+  const sourceNames = result.version === 2
+    ? ["github"]
+    : ["b2", "supabase", "github"];
+  for (const name of sourceNames) {
     check(
       result.quota[name]?.verified === true &&
         fresh(result.quota[name].observedAt, at),
@@ -319,7 +323,7 @@ export function integrateCloudflareCapacity(
       Date.parse(result.observedAt),
       Date.parse(policy.observedAt),
       Date.parse(policy.costForecast.observedAt),
-      ...["b2", "supabase", "cloudflare", "github"].map((p) =>
+      ...[...sourceNames, "cloudflare"].map((p) =>
         Date.parse(result.quota[p].observedAt)
       ),
     ),

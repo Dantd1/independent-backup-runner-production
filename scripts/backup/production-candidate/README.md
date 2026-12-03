@@ -1,5 +1,17 @@
 # Isolated production backup preparation candidate
 
+Capacity criterion revision (2026-12-03, local candidate only): trusted deployment
+configuration may select `CAPACITY_ADMISSION_MODE=financial-inventory-v1` with
+the existing valid reviewed Supabase protection and financial policy. Native B2
+inventory, the shared ledger, and current GitHub/Cloudflare controls replace the
+requirement for unsupported live B2/Supabase balance APIs. The resulting v2 record
+explicitly does not assert provider balances or availability. Protection retains
+its original review/expiry; expiry blocks admission and claims, including expiry
+during collection. Transfers still require a live funded lease; this mode grants
+no manual bypass. The example defaults to `provider-panels-v1`, operational gates
+remain false and no trigger is installed. Selecting the mode is not activating
+capture/dispatch. Installation and operational validation require separate scope.
+
 Updated 2026-11-27: [executable review entries and deployment artifacts](REVIEW.md)
 are now present. The original preparation CLI remains restricted; the separate
 commissioning/recovery CLIs require explicit scope, capacity and operation gates.

@@ -1,5 +1,9 @@
 import { nativeProfileApproved } from "./native-profile.mjs";
 import { monthlyBackupBudgetAt } from "./monthly-budget.mjs";
+import {
+  FINANCIAL_INVENTORY_MODE,
+  validateFinancialInventoryQuota,
+} from "./financial-inventory-basis.mjs";
 // Preparation contract only. Never import this policy into the active staging runner.
 const reject = (ok, code) => {
   if (!ok) throw Object.assign(Error(code), { safeCode: code });
@@ -201,11 +205,36 @@ export function recurringMonthlyBudgetValid(q, now = Date.now()) {
     grant.projectedUpperMicroUSD <= monthlyBackupBudgetAt(now).stopMicroUSD &&
     Number.isSafeInteger(q.downloadRemainingBytes) &&
     q.downloadRemainingBytes <= grant.authorizedDownloadBytes &&
-    q.b2?.storageCapUSD === 0 && Number.isFinite(q.b2.downloadCapUSD) &&
-    q.b2.downloadCapUSD >= 0 && q.b2.downloadCapUSD <= 0.1;
+    (q.basis === FINANCIAL_INVENTORY_MODE ||
+      q.b2?.storageCapUSD === 0 && Number.isFinite(q.b2.downloadCapUSD) &&
+        q.b2.downloadCapUSD >= 0 && q.b2.downloadCapUSD <= 0.1);
 }
 
 export function capacityDecision(q, now = Date.now()) {
+  if (q?.basis === FINANCIAL_INVENTORY_MODE) {
+    try {
+      validateFinancialInventoryQuota(q, now);
+      reject(
+        recurringMonthlyBudgetValid(q, now),
+        "capacity_live_financial_lease_required",
+      );
+      return {
+        allowed: true,
+        reasons: [],
+        storageGuardBytes: 9000000000,
+        paidUsageAuthorized: true,
+        providerBalancesObserved: false,
+        availabilityGuaranteed: false,
+      };
+    } catch (e) {
+      return {
+        allowed: false,
+        reasons: [e.safeCode ?? "capacity_financial_basis_rejected"],
+        storageGuardBytes: 9000000000,
+        paidUsageAuthorized: false,
+      };
+    }
+  }
   const reasons = [];
   const fresh = (x) =>
     x?.verified === true && Number.isFinite(Date.parse(x.observedAt)) &&

@@ -7,6 +7,7 @@ import {
 import { limitedBody } from "./limited-body.mjs";
 import { capacityDecision } from "./policy.mjs";
 import { TOTAL_CAPTURE_UPLOAD_BYTES } from "./capture-limits.mjs";
+import { validateFinancialInventoryQuota } from "./financial-inventory-basis.mjs";
 
 export const AUTOMATIC_CRON = "7,22,37,52 * * * *";
 export const AUTOMATIC_INTERVAL_MS = 12 * 3600000;
@@ -22,24 +23,29 @@ const fresh = (record, at) =>
 
 export function validateAutomaticCapacity(record, at = Date.now()) {
   check(
-    record?.version === 1 && record.allParticipantsIncluded === true &&
+    [1, 2].includes(record?.version) &&
+      record.allParticipantsIncluded === true &&
       record.allProvidersIncluded === true && fresh(record, at),
     "automatic_current_shared_capacity_required",
   );
-  for (const provider of ["b2", "supabase", "cloudflare", "github"]) {
+  if (record.version === 2) {
+    validateFinancialInventoryQuota(record.quota, at);
+  } else {
+    for (const provider of ["b2", "supabase", "cloudflare", "github"]) {
+      check(
+        record.quota?.[provider]?.verified === true &&
+          fresh(record.quota[provider], at),
+        "automatic_provider_observation_expired",
+      );
+    }
+    // Paid caps are admitted by the shared ledger later, never by this snapshot.
     check(
-      record.quota?.[provider]?.verified === true &&
-        fresh(record.quota[provider], at),
-      "automatic_provider_observation_expired",
+      capacityDecision(record.quota, at).reasons.every((reason) =>
+        reason === "zero_spend_caps_required"
+      ),
+      "automatic_capacity_headroom_rejected",
     );
   }
-  // Paid caps are admitted by the shared ledger later, never by this snapshot.
-  check(
-    capacityDecision(record.quota, at).reasons.every((reason) =>
-      reason === "zero_spend_caps_required"
-    ),
-    "automatic_capacity_headroom_rejected",
-  );
   check(
     Number.isSafeInteger(record.otherCostUpperMicroUSD) &&
       record.otherCostUpperMicroUSD >= 0,

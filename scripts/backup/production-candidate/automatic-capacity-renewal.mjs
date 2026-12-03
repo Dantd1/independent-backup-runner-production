@@ -1,5 +1,6 @@
 import { requireSafe as check } from "./http.mjs";
 import { dispatchAutomaticTick } from "./automatic-dispatch.mjs";
+import { financialInventoryPolicy } from "./financial-inventory-basis.mjs";
 
 const names = ["b2", "supabase", "github", "cloudflare"];
 const safe = (e) =>
@@ -17,6 +18,7 @@ export function createAutomaticCapacityRenewal(storage, env, {
   sources = {},
   admit,
   now = Date.now,
+  financialPolicy,
 } = {}) {
   async function blocked(code) {
     await storage.put("capacity/blocked", { code, at: now() });
@@ -33,6 +35,10 @@ export function createAutomaticCapacityRenewal(storage, env, {
       }
       let operationId, acquired = false;
       try {
+        const funded = financialInventoryPolicy(env, financialPolicy, now());
+        const requiredSources = funded
+          ? names.filter((n) => n !== "supabase")
+          : names;
         check(
           typeof automatic?.inspectForRenewal === "function" &&
             typeof admit === "function",
@@ -40,7 +46,7 @@ export function createAutomaticCapacityRenewal(storage, env, {
         );
         const due = await automatic.inspectForRenewal();
         if (due.execute !== true) return { ...due, ready: false };
-        const missing = names.filter((n) =>
+        const missing = requiredSources.filter((n) =>
           sources[n]?.supported !== true ||
           typeof sources[n]?.collect !== "function"
         );
@@ -76,7 +82,7 @@ export function createAutomaticCapacityRenewal(storage, env, {
         });
         acquired = true;
         const observations = {};
-        for (const name of names) {
+        for (const name of requiredSources) {
           check(
             env.CAPTURE_ENABLED === "true" &&
               env.AUTOMATIC_DISPATCH_ENABLED === "true" &&
@@ -110,7 +116,9 @@ export function createAutomaticCapacityRenewal(storage, env, {
         }
         // Recheck the oldest observation after the last source; never redates a snapshot.
         check(
-          names.every((n) => fresh(observations[n].observedAt, now())),
+          requiredSources.every((n) =>
+            fresh(observations[n].observedAt, now())
+          ),
           "automatic_capacity_source_not_current",
         );
         check(

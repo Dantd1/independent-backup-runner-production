@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { createBackupCoordinator } from "./coordinator-state.mjs";
 import { financialPolicyForWorker } from "./financial-worker-policy.mjs";
+import { FINANCIAL_INVENTORY_MODE } from "./financial-inventory-basis.mjs";
 import { limitedBody } from "./limited-body.mjs";
 import { createSharedConsumptionAuthority } from "./shared-consumption.mjs";
 import { reconcileMonthlyAdmission } from "./monthly-admission.mjs";
@@ -47,7 +48,8 @@ export class BackupCoordinator extends DurableObject {
     this.b2Capacity = createB2CapacityRuntime(ctx.storage, env);
     this.capacity = createCapacityRuntime(ctx.storage, env, {
       financialPolicy,
-      readB2Inventory: env.B2_CAPACITY_REQUIRE_NATIVE === "true"
+      readB2Inventory: env.B2_CAPACITY_REQUIRE_NATIVE === "true" ||
+          env.CAPACITY_ADMISSION_MODE === FINANCIAL_INVENTORY_MODE
         ? () => this.b2Capacity.latest()
         : undefined,
     });
@@ -64,10 +66,11 @@ export class BackupCoordinator extends DurableObject {
     });
     this.capacityRenewal = createAutomaticCapacityRenewal(ctx.storage, env, {
       automatic: this.automatic,
-      // Native inventory reuses the installed reader. Limits/other provider sources
-      // remain unavailable until their supported readers are implemented.
+      financialPolicy,
+      // The reviewed financial/inventory mode never invents provider balances.
       sources: createRuntimeCapacitySources(env, {
         b2Capacity: this.b2Capacity,
+        financialPolicy,
         providers: {
           github: createGitHubCapacitySource(env, {
             authority: this.sharedConsumption,

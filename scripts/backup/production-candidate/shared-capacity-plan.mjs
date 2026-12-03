@@ -1,5 +1,7 @@
 import { requireSafe as check } from "./http.mjs";
 import { integrateCloudflareCapacity } from "./cloudflare-capacity-control.mjs";
+import { validateFinancialCapacityAdmission } from "./financial-capacity-admission.mjs";
+import { FINANCIAL_INVENTORY_MODE } from "./financial-inventory-basis.mjs";
 import {
   downloadCostUpperMicroUSD,
   monthlyBackupBudgetAt,
@@ -81,7 +83,11 @@ export function otherProviderForecast(policy) {
 
 // Pure consolidation. Observations/reservations are inputs, never renewed here.
 // Forecasts are operational planning assumptions, not invoices or new authority.
-export function consolidateSharedCapacity(input, at = Date.now()) {
+export function consolidateSharedCapacity(
+  input,
+  at = Date.now(),
+  { financialPolicy } = {},
+) {
   const monthlyLimits = monthlyBackupBudgetAt(at);
   const {
     inventory,
@@ -92,6 +98,24 @@ export function consolidateSharedCapacity(input, at = Date.now()) {
     cloudflarePolicy,
     profile,
   } = input;
+  const financialForecast = financialPolicy
+    ? validateFinancialCapacityAdmission(financialPolicy, {
+      profile,
+      ledger,
+      planned: Object.fromEntries(
+        Object.entries(cloudflarePolicy.metrics).map((
+          [k, v],
+        ) => [k, v.planned]),
+      ),
+    }, at)
+    : undefined;
+  check(
+    !financialPolicy || financialPolicy.options.mode === "spend-cap-protected",
+    "capacity_reviewed_protection_required",
+  );
+  const requiredProviders = financialPolicy
+    ? ["github", "cloudflare"]
+    : providers;
   check(
     inventory?.inventoryComplete === true &&
       inventory.fileBodiesRead === false && fresh(inventory.observedAt, at),
@@ -103,13 +127,14 @@ export function consolidateSharedCapacity(input, at = Date.now()) {
   );
   check(
     panels?.allParticipantsIncluded === true &&
-      providers.every((p) => fresh(panels[p]?.observedAt, at)),
+      requiredProviders.every((p) => fresh(panels[p]?.observedAt, at)),
     "capacity_provider_limits_current_required",
   );
   check(
-    panels.b2.storageCapUSD === 0 && panels.b2.downloadCapUSD <= 0.1 &&
-      panels.b2.downloadCapUSD >= 0 &&
-      count(panels.b2.downloadRemainingLowerBytes),
+    financialPolicy ||
+      (panels.b2.storageCapUSD === 0 && panels.b2.downloadCapUSD <= 0.1 &&
+        panels.b2.downloadCapUSD >= 0 &&
+        count(panels.b2.downloadRemainingLowerBytes)),
     "capacity_b2_caps_rejected",
   );
   check(
@@ -190,11 +215,11 @@ export function consolidateSharedCapacity(input, at = Date.now()) {
     profile.controlReserveMicroUSD,
   ]);
   check(
-    full31DayScenarioMicroUSD < monthlyLimits.stopMicroUSD,
+    financialPolicy || full31DayScenarioMicroUSD < monthlyLimits.stopMicroUSD,
     "capacity_full_month_profile_exceeds_stop",
   );
   check(
-    projectedMonthUpperMicroUSD < monthlyLimits.stopMicroUSD,
+    financialPolicy || projectedMonthUpperMicroUSD < monthlyLimits.stopMicroUSD,
     "capacity_monthly_forecast_exceeds_stop",
   );
   const retained = sum([
@@ -225,37 +250,40 @@ export function consolidateSharedCapacity(input, at = Date.now()) {
       "capacity_environment_retention_exceeds_guard",
     );
   }
-  check(
-    panels.supabase.spendCapEnabled === true &&
-      count(panels.supabase.egressLimitBytes) &&
-      count(panels.supabase.egressUsedUpperBytes) &&
-      count(panels.supabase.pendingUpperBytes),
-    "capacity_organization_egress_required",
-  );
-  check(
-    Date.parse(panels.supabase.periodEndUTC) > at,
-    "capacity_source_period_expired",
-  );
-  const egressRemaining = panels.supabase.egressLimitBytes -
-    panels.supabase.egressUsedUpperBytes - panels.supabase.pendingUpperBytes;
-  check(
-    count(egressRemaining) &&
-      profile.sourceReadBytesPerAttempt * remainingMonthAttempts <=
-        egressRemaining,
-    "capacity_organization_egress_insufficient",
-  );
-  check(
-    [
-      panels.supabase.edgeInvocationsLimit,
-      panels.supabase.edgeInvocationsUsedUpper,
-      panels.supabase.edgeInvocationMargin,
-    ].every(count) &&
-      panels.supabase.edgeInvocationsUsedUpper +
-            panels.supabase.edgeInvocationMargin +
-            (profile.productionAttempts + profile.stagingAttempts) * 1024 <=
+  let egressRemaining;
+  if (!financialPolicy) {
+    check(
+      panels.supabase.spendCapEnabled === true &&
+        count(panels.supabase.egressLimitBytes) &&
+        count(panels.supabase.egressUsedUpperBytes) &&
+        count(panels.supabase.pendingUpperBytes),
+      "capacity_organization_egress_required",
+    );
+    check(
+      Date.parse(panels.supabase.periodEndUTC) > at,
+      "capacity_source_period_expired",
+    );
+    egressRemaining = panels.supabase.egressLimitBytes -
+      panels.supabase.egressUsedUpperBytes - panels.supabase.pendingUpperBytes;
+    check(
+      count(egressRemaining) &&
+        profile.sourceReadBytesPerAttempt * remainingMonthAttempts <=
+          egressRemaining,
+      "capacity_organization_egress_insufficient",
+    );
+    check(
+      [
         panels.supabase.edgeInvocationsLimit,
-    "capacity_edge_invocation_headroom_required",
-  );
+        panels.supabase.edgeInvocationsUsedUpper,
+        panels.supabase.edgeInvocationMargin,
+      ].every(count) &&
+        panels.supabase.edgeInvocationsUsedUpper +
+              panels.supabase.edgeInvocationMargin +
+              (profile.productionAttempts + profile.stagingAttempts) * 1024 <=
+          panels.supabase.edgeInvocationsLimit,
+      "capacity_edge_invocation_headroom_required",
+    );
+  }
   // Calendar-month queries must cover the provider's REAL billing cycle start.
   // E.g. a December 1 read cannot silently omit November 22-30 of that cycle.
   check(
@@ -294,7 +322,7 @@ export function consolidateSharedCapacity(input, at = Date.now()) {
   }
   const observedAt = new Date(
     Math.min(
-      ...providers.map((p) => Date.parse(panels[p].observedAt)),
+      ...requiredProviders.map((p) => Date.parse(panels[p].observedAt)),
       Date.parse(inventory.observedAt),
       Date.parse(ledger.snapshotAtUTC),
       Date.parse(github.observedAt),
@@ -307,16 +335,32 @@ export function consolidateSharedCapacity(input, at = Date.now()) {
     upperMicroUSD: profile.otherMicroUSDPerAttempt,
   };
   const quota = {
-    b2: {
-      verified: true,
-      observedAt: panels.b2.observedAt,
-      storageCapUSD: panels.b2.storageCapUSD,
-      downloadCapUSD: panels.b2.downloadCapUSD,
-      remaining: { classB: 1024, classC: 1024 },
-      planned: { classB: 128, classC: 128 },
-      operationAllowancesNotProviderBalances: true,
-    },
-    supabase: { verified: true, observedAt: panels.supabase.observedAt },
+    b2: financialPolicy
+      ? {
+        basis: "native-inventory-and-ledger",
+        observedAt: inventory.observedAt,
+        inventoryComplete: true,
+        fileBodiesRead: false,
+        remaining: { classB: 1024, classC: 1024 },
+        planned: { classB: 128, classC: 128 },
+        operationAllowancesNotProviderBalances: true,
+      }
+      : {
+        verified: true,
+        observedAt: panels.b2.observedAt,
+        storageCapUSD: panels.b2.storageCapUSD,
+        downloadCapUSD: panels.b2.downloadCapUSD,
+        remaining: { classB: 1024, classC: 1024 },
+        planned: { classB: 128, classC: 128 },
+        operationAllowancesNotProviderBalances: true,
+      },
+    supabase: financialPolicy
+      ? {
+        basis: "reviewed-spend-cap",
+        observedAt: financialPolicy.options.sourceProtection.observedAtUTC,
+        protection: structuredClone(financialPolicy.options.sourceProtection),
+      }
+      : { verified: true, observedAt: panels.supabase.observedAt },
     github: {
       verified: true,
       observedAt: github.observedAt,
@@ -330,13 +374,28 @@ export function consolidateSharedCapacity(input, at = Date.now()) {
     retentionGrowthBytes: profile.futureRetentionBytes,
     plannedRestoreBytes: 0,
     plannedReadbackBytes: profile.b2ReadBytesPerAttempt,
-    downloadRemainingBytes: panels.b2.downloadRemainingLowerBytes,
+    // Runner compatibility: in financial mode this is an OPERATION bound,
+    // funded again by the live claim, never a free daily allowance.
+    downloadRemainingBytes: financialPolicy
+      ? profile.b2ReadBytesPerAttempt
+      : panels.b2.downloadRemainingLowerBytes,
     captureReadBytes: profile.sourceReadBytesPerAttempt,
-    supabaseEgressRemainingBytes: egressRemaining,
+    ...(financialPolicy
+      ? {
+        basis: FINANCIAL_INVENTORY_MODE,
+        providerBalancesObserved: false,
+        availabilityGuaranteed: false,
+        financialAdmission: {
+          ...financialForecast,
+          observedAt: ledger.snapshotAtUTC,
+          monthUTC: new Date(at).toISOString().slice(0, 7),
+        },
+      }
+      : { supabaseEgressRemainingBytes: egressRemaining }),
   };
   const capacity = integrateCloudflareCapacity(
     {
-      version: 1,
+      version: financialPolicy ? 2 : 1,
       observedAt,
       allParticipantsIncluded: true,
       allProvidersIncluded: false,
@@ -349,7 +408,7 @@ export function consolidateSharedCapacity(input, at = Date.now()) {
   return {
     status: "shared_capacity_consolidated",
     capacity,
-    monthlyForecast: {
+    monthlyForecast: financialForecast ?? {
       remainingMonthAttempts,
       perAttemptUpperMicroUSD: perAttempt,
       remainingMonthForecastMicroUSD,

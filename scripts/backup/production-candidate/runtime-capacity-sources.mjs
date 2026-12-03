@@ -1,4 +1,8 @@
 import { requireSafe as check } from "./http.mjs";
+import {
+  FINANCIAL_INVENTORY_MODE,
+  financialInventoryPolicy,
+} from "./financial-inventory-basis.mjs";
 
 const fresh = (stamp, at) =>
   Number.isFinite(Date.parse(stamp)) && Date.parse(stamp) <= at &&
@@ -12,6 +16,7 @@ export function createRuntimeCapacitySources(env, {
   b2Capacity,
   providers = {},
   now = Date.now,
+  financialPolicy,
 } = {}) {
   async function readPanel(port, operationId) {
     check(usable(port), "capacity_supported_panel_source_required");
@@ -33,14 +38,16 @@ export function createRuntimeCapacitySources(env, {
     b2: {
       get supported() {
         return typeof b2Capacity?.refresh === "function" &&
-          usable(providers.b2Limits) &&
+          (env.CAPACITY_ADMISSION_MODE === FINANCIAL_INVENTORY_MODE ||
+            usable(providers.b2Limits)) &&
           typeof env.B2_CAPACITY_READER_KEY === "string" &&
           env.B2_CAPACITY_READER_KEY.length > 16 &&
           Date.parse(env.B2_CAPACITY_READER_EXPIRES_AT) > now();
       },
       async collect({ operationId }) {
         check(this.supported, "capacity_b2_source_unavailable");
-        const limits = await readPanel(
+        const funded = financialInventoryPolicy(env, financialPolicy, now());
+        const limits = funded ? undefined : await readPanel(
           providers.b2Limits,
           operationId + "-limits",
         );
@@ -57,6 +64,15 @@ export function createRuntimeCapacitySources(env, {
             fresh(inventory.observedAt, now()),
           "capacity_native_inventory_required",
         );
+        if (funded) {
+          return {
+            verified: true,
+            allParticipantsIncluded: true,
+            observedAt: inventory.observedAt,
+            inventory,
+            basis: "native-inventory-and-ledger",
+          };
+        }
         return {
           verified: true,
           allParticipantsIncluded: true,

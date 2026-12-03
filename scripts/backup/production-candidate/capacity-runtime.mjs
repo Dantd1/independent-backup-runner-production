@@ -10,6 +10,7 @@ import {
 } from "./monthly-budget.mjs";
 import { validateAutomaticCapacity } from "./automatic-dispatch.mjs";
 import { validateFinancialCapacityAdmission } from "./financial-capacity-admission.mjs";
+import { financialInventoryPolicy } from "./financial-inventory-basis.mjs";
 
 const operation = (v) => typeof v === "string" && /^[a-z0-9-]{1,100}$/.test(v);
 const fresh = (s, at) =>
@@ -26,6 +27,8 @@ export function createCapacityRuntime(storage, env, {
 } = {}) {
   async function observe(input, admit) {
     const at = now();
+    // Lazy: an expired review must still allow status/recovery, but not admission.
+    let inventoryPolicy;
     check(operation(input?.operationId), "capacity_operation_required");
     const allowed = new Set([
       "operationId",
@@ -42,6 +45,15 @@ export function createCapacityRuntime(storage, env, {
       const configuredFinancialPolicy = typeof financialPolicy === "function"
         ? financialPolicy()
         : financialPolicy;
+      inventoryPolicy = financialInventoryPolicy(
+        env,
+        configuredFinancialPolicy,
+        now(),
+      );
+      check(
+        !inventoryPolicy || typeof readB2Inventory === "function",
+        "capacity_native_inventory_required",
+      );
       if (configuredFinancialPolicy) {
         const configured = JSON.parse(env.CAPACITY_POLICY_JSON ?? "null");
         validateFinancialCapacityAdmission(configuredFinancialPolicy, {
@@ -60,9 +72,11 @@ export function createCapacityRuntime(storage, env, {
       check(
         fresh(input.inventory?.observedAt, at) &&
           fresh(input.github?.observedAt, at) &&
-          ["b2", "supabase", "cloudflare", "github"].every((p) =>
-            fresh(input.panels?.[p]?.observedAt, at)
-          ),
+          (inventoryPolicy
+            ? ["cloudflare", "github"]
+            : ["b2", "supabase", "cloudflare", "github"]).every((p) =>
+              fresh(input.panels?.[p]?.observedAt, at)
+            ),
         "capacity_external_observation_expired",
       );
     } else {
@@ -164,13 +178,23 @@ export function createCapacityRuntime(storage, env, {
               ),
             ),
           };
-          const consolidated = consolidate({
-            ...input,
-            ledger,
-            cloudflare: observation,
-            cloudflarePolicy: cfPolicy,
-            profile: policy.profile,
-          }, now());
+          const consolidated = consolidate(
+            {
+              ...input,
+              ledger,
+              cloudflare: observation,
+              cloudflarePolicy: cfPolicy,
+              profile: policy.profile,
+            },
+            now(),
+            {
+              financialPolicy: financialInventoryPolicy(
+                env,
+                currentFinancialPolicy,
+                now(),
+              ),
+            },
+          );
           await tx.put("automatic/capacity", consolidated.capacity);
           await tx.delete("capacity/blocked");
           await tx.put("capacity/last-admission", {
@@ -238,8 +262,25 @@ export function createCapacityRuntime(storage, env, {
         validateAutomaticCapacity(record, now());
         current = !await storage.get("capacity/blocked");
       } catch { /* Report absence/staleness without renewing it. */ }
+      const admissionMode = env.CAPACITY_ADMISSION_MODE ?? "provider-panels-v1";
+      let financialInventoryReview;
+      if (admissionMode === "financial-inventory-v1") {
+        try {
+          const policy = financialInventoryPolicy(env, financialPolicy, now());
+          financialInventoryReview = {
+            valid: true,
+            observedAtUTC: policy.options.sourceProtection.observedAtUTC,
+            validUntilUTC: policy.options.sourceProtection.validUntilUTC,
+          };
+        } catch {
+          financialInventoryReview = { valid: false };
+        }
+      }
       return {
         status: "capacity_control_observed",
+        admissionMode,
+        financialInventoryReview,
+        renewalEnabled: env.AUTOMATIC_CAPACITY_RENEWAL_ENABLED === "true",
         feedEnabled: env.CAPACITY_FEED_ENABLED === "true",
         probeEnabled: env.CAPACITY_PROBE_ENABLED === "true",
         readerInstalled: typeof env.CLOUDFLARE_CAPACITY_READER === "string",
