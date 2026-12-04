@@ -1,6 +1,5 @@
 import { requireSafe as check } from "./http.mjs";
 import { runSharedReadOperation } from "./shared-consumption.mjs";
-import { capacityOperationEnabled } from "./capacity-validation-scope.mjs";
 
 // Public CODE blob IDs reviewed 2026-11-30; these are not credential derivatives.
 export const REVIEWED_BACKUP_WORKFLOWS = Object.freeze([
@@ -36,7 +35,9 @@ export function createGitHubCapacitySource(
   }
   function gate(operationId) {
     check(
-      enabled() && capacityOperationEnabled(env, operationId, now()) &&
+      enabled() && env.AUTOMATIC_CAPACITY_RENEWAL_ENABLED === "true" &&
+        env.CAPTURE_ENABLED === "true" &&
+        env.AUTOMATIC_DISPATCH_ENABLED === "true" &&
         /^capacity-auto-[0-9]{1,16}-github$/.test(operationId ?? ""),
       "github_capacity_collection_disabled",
     );

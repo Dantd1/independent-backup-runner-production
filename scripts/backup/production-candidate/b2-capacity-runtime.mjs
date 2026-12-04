@@ -2,7 +2,6 @@ import { Buffer } from "node:buffer";
 import { requireSafe as check } from "./http.mjs";
 import { runBudgetedB2CapacityReader } from "./b2-capacity-reader.mjs";
 import { createSharedConsumptionAuthority } from "./shared-consumption.mjs";
-import { capacityOperationEnabled } from "./capacity-validation-scope.mjs";
 
 const operation = (v) => typeof v === "string" && /^[a-z0-9-]{1,100}$/.test(v);
 const safeCode = (e) =>
@@ -38,8 +37,10 @@ export function createB2CapacityRuntime(storage, env, {
       check(
         env.B2_CAPACITY_COLLECTION_ENABLED === "true" &&
           env.B2_CAPACITY_PROBE_ENABLED === "false" &&
+          env.AUTOMATIC_CAPACITY_RENEWAL_ENABLED === "true" &&
           env.CAPACITY_FEED_ENABLED === "true" &&
-          capacityOperationEnabled(env, input.operationId, at) &&
+          env.CAPTURE_ENABLED === "true" &&
+          env.AUTOMATIC_DISPATCH_ENABLED === "true" &&
           /^capacity-auto-[0-9]{1,16}-b2$/.test(input.operationId),
         "b2_capacity_automatic_collection_disabled",
       );

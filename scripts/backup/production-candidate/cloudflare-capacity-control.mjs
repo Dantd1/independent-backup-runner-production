@@ -247,25 +247,13 @@ export function cloudflareQuotaFromObservation(
     "capacity_current_limits_required",
   );
   const remaining = {}, planned = {};
-  const calendarMonth = new Date(at).toISOString().slice(0, 7) +
-    "-01T00:00:00.000Z";
-  const monthWindow = observation.windows?.month;
-  const monthStart = Date.parse(monthWindow);
-  // The collector may retain the preceding billing-cycle portion. A longer
-  // measured window is conservative; a shortened calendar window is not.
-  const conservativeMonth =
-    /^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/.test(monthWindow ?? "") &&
-    Number.isFinite(monthStart) &&
-    new Date(monthStart).toISOString() === monthWindow &&
-    monthStart <= Date.parse(calendarMonth) &&
-    at - monthStart <= 35 * 86400000;
   for (const metric of CAPACITY_METRICS) {
     const limit = policy.metrics?.[metric];
     const period = limit?.window;
     const expected = period === "day"
       ? new Date(at).toISOString().slice(0, 10) + "T00:00:00.000Z"
-      : period === "month" && conservativeMonth
-      ? monthWindow
+      : period === "month"
+      ? new Date(at).toISOString().slice(0, 7) + "-01T00:00:00.000Z"
       : null;
     const used = observation.usage?.[period]?.[metric];
     check(

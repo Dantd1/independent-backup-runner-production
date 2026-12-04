@@ -1,10 +1,6 @@
 import { CAPACITY_ACCOUNT } from "./cloudflare-capacity-reader.mjs";
 import { R2_METADATA_PURPOSE } from "./r2-metadata-protocol.mjs";
 import { requireSafe as check } from "./http.mjs";
-import {
-  capacityExecutionEnabled,
-  capacityOperationEnabled,
-} from "./capacity-validation-scope.mjs";
 
 const fresh = (stamp, at) =>
   Number.isFinite(Date.parse(stamp)) &&
@@ -96,9 +92,11 @@ export function createR2ResourcePolicySource(
     [
       "R2_RESOURCE_POLICY_COLLECTION_ENABLED",
       "R2_METADATA_COORDINATION_ENABLED",
+      "AUTOMATIC_CAPACITY_RENEWAL_ENABLED",
+      "CAPTURE_ENABLED",
+      "AUTOMATIC_DISPATCH_ENABLED",
     ]
       .every((name) => env[name] === "true") &&
-    capacityExecutionEnabled(env, now()) &&
     metadata?.supported === true && typeof metadata.collect === "function";
   return {
     get supported() {
@@ -106,8 +104,7 @@ export function createR2ResourcePolicySource(
     },
     async collect({ operationId }) {
       check(
-        enabled() && slotFor(operationId) &&
-          capacityOperationEnabled(env, operationId, now()),
+        enabled() && slotFor(operationId),
         "r2_resource_collection_disabled",
       );
       let value;
@@ -116,10 +113,7 @@ export function createR2ResourcePolicySource(
       } catch {
         check(false, "r2_resource_metadata_collection_failed");
       }
-      check(
-        enabled() && capacityOperationEnabled(env, operationId, now()),
-        "r2_resource_collection_disabled",
-      );
+      check(enabled(), "r2_resource_collection_disabled");
       return r2ResourcePolicyFromTraversal(value, operationId, now());
     },
   };
