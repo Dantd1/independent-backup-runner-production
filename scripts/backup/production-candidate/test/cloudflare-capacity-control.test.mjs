@@ -138,6 +138,45 @@ test("December queries retain the November billing-cycle portion, without extra 
   assert.equal(new URL(seen[1].url).searchParams.get("since"), since);
   assert.equal(seen[3].body.variables.since, since);
   assert.equal(result.requests, 4);
+  const p = policy();
+  p.observedAt = result.observedAt;
+  for (const limit of Object.values(p.metrics)) {
+    limit.window = "month";
+    limit.since = since;
+  }
+  const quota = cloudflareQuotaFromObservation(result, p, december);
+  assert.equal(quota.remaining.r2ClassA, 890);
+  assert.equal(quota.planned.workerCpuMs, 10);
+});
+
+test("monthly quota rejects shortened, obsolete, malformed and mismatched windows", async () => {
+  const december = Date.parse("2026-12-03T23:00:00Z");
+  const observation = await sample();
+  observation.observedAt = new Date(december).toISOString();
+  observation.expiresAt = "2027-01-01T00:00:00Z";
+  const p = policy();
+  p.observedAt = observation.observedAt;
+  for (const limit of Object.values(p.metrics)) limit.window = "month";
+  for (
+    const since of [
+      "2026-12-02T00:00:00.000Z",
+      "2026-10-01T00:00:00.000Z",
+      "2026-11-31T00:00:00.000Z",
+      "2026-11-21T01:00:00.000Z",
+      "invalid",
+    ]
+  ) {
+    observation.windows.month = since;
+    for (const limit of Object.values(p.metrics)) limit.since = since;
+    assert.throws(() =>
+      cloudflareQuotaFromObservation(observation, p, december)
+    );
+  }
+  observation.windows.month = "2026-11-21T00:00:00.000Z";
+  for (const limit of Object.values(p.metrics)) {
+    limit.since = "2026-12-01T00:00:00.000Z";
+  }
+  assert.throws(() => cloudflareQuotaFromObservation(observation, p, december));
 });
 
 test("unverified, future or obsolete cycle boundaries fail before any provider read", async () => {

@@ -385,6 +385,7 @@ test("feed-off runtime refuses the new criterion without IO, reservations or nat
     "2026-12-03T20:00:00Z",
   );
   assert.equal(status.renewalEnabled, false);
+  assert.deepEqual(status.validationScope, { enabled: false, active: false });
   assert.equal(calls, 0);
 });
 
@@ -538,6 +539,17 @@ for (const expiresDuringRead of [false, true]) {
       );
       assert.equal((await runtime.status()).captureEnabled, false);
       assert.equal((await runtime.status()).dispatchEnabled, false);
+      const qualified = await runtime.status({
+        operationId: "synthetic-admission",
+        includeCapacity: true,
+      });
+      assert.equal(qualified.capacity.version, 2);
+      assert.equal(qualified.recordedOperation.phase, "complete");
+      assert.equal((await runtime.status()).capacity, undefined);
+      await assert.rejects(
+        runtime.status({ includeCapacity: true, policy: {} }),
+        /capacity_status_scope_rejected/,
+      );
       const automatic = createAutomaticDispatch(storage, {
         now: () => at,
         randomUUID: () => "11111111-1111-4111-8111-111111111111",
