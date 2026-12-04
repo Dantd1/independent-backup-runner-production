@@ -109,6 +109,137 @@ function setup(options = {}) {
   };
 }
 
+function legacyReadFixture() {
+  const f = setup(), prior = "capacity-auto-" + (f.at - 30 * 60000);
+  Object.assign(f.env, {
+    CAPACITY_LEGACY_READ_OPERATION_ID: prior,
+    CAPACITY_LEGACY_READ_FROM_UTC: new Date(f.at).toISOString(),
+    CAPACITY_LEGACY_READ_UNTIL_UTC: new Date(f.at + 10 * 60000).toISOString(),
+    AUTOMATIC_CAPACITY_RENEWAL_ENABLED: "false",
+  });
+  f.data.set("automatic-renewal/active", prior);
+  f.data.set("automatic-renewal/operation/" + prior, {
+    phase: "failed",
+    code: "capacity_metric_limit_required",
+    privateField: "synthetic-hidden-value",
+  });
+  f.data.set("capacity/operation/" + prior, {
+    phase: "failed",
+    code: "capacity_metric_limit_required",
+    admit: true,
+  });
+  f.data.set("capacity/blocked", {
+    code: "capacity_validation_prior_failure_not_reconciled",
+    at: f.at - 60000,
+  });
+  f.data.set("capacity-validation/count/" + prior, 1);
+  return { ...f, prior };
+}
+test("scoped legacy read returns seven allowlisted records without provider IO or state writes", async () => {
+  const f = legacyReadFixture(),
+    before = structuredClone([...f.data]),
+    keys = [];
+  const transaction = f.storage.transaction.bind(f.storage);
+  f.storage.transaction = (fn) =>
+    transaction((tx) =>
+      fn({
+        get: (k) => {
+          keys.push(k);
+          return tx.get(k);
+        },
+        put: () => {
+          throw Error("unexpected_write");
+        },
+        delete: () => {
+          throw Error("unexpected_delete");
+        },
+      })
+    );
+  const r = await f.runtime.status({
+    operationId: f.prior,
+    includeLegacyValidation: true,
+  });
+  assert.equal(r.status, "legacy_capacity_validation_observed");
+  assert.equal(r.legacyValidation.activeMatchesPrior, true);
+  assert.equal(r.legacyValidation.block.exactLegacyShape, true);
+  assert.deepEqual(
+    r.legacyValidation.observedLegacyBlock,
+    f.data.get("capacity/blocked"),
+  );
+  assert.equal(r.legacyValidation.reviewApproved, false);
+  assert.equal(r.legacyValidation.validationCount, 1);
+  assert.equal(keys.length, 7);
+  assert.equal(new Set(keys).size, 7);
+  assert.equal(f.calls(), 0);
+  assert.deepEqual([...f.data], before);
+  assert(!JSON.stringify(r).includes("synthetic-hidden-value"));
+});
+for (
+  const mode of [
+    "wrong_id",
+    "expired",
+    "future",
+    "unbounded",
+    "capture",
+    "dispatch",
+    "renewal",
+    "mixed_request",
+    "false_option",
+    "extra_field",
+  ]
+) {
+  test(`legacy read rejects ${mode} before any state or provider read`, async () => {
+    const f = legacyReadFixture(),
+      input = { operationId: f.prior, includeLegacyValidation: true };
+    if (mode === "wrong_id") input.operationId = "capacity-auto-1234567890123";
+    if (mode === "expired") {
+      f.env.CAPACITY_LEGACY_READ_UNTIL_UTC = new Date(f.at).toISOString();
+    }
+    if (mode === "future") {
+      f.env.CAPACITY_LEGACY_READ_FROM_UTC = new Date(f.at + 1).toISOString();
+    }
+    if (mode === "unbounded") {
+      f.env.CAPACITY_LEGACY_READ_UNTIL_UTC = new Date(f.at + 21 * 60000)
+        .toISOString();
+    }
+    if (mode === "capture") f.env.CAPTURE_ENABLED = "true";
+    if (mode === "dispatch") f.env.AUTOMATIC_DISPATCH_ENABLED = "true";
+    if (mode === "renewal") f.env.AUTOMATIC_CAPACITY_RENEWAL_ENABLED = "true";
+    if (mode === "mixed_request") input.includeCapacity = true;
+    if (mode === "false_option") input.includeLegacyValidation = false;
+    if (mode === "extra_field") input.includeSecrets = true;
+    f.storage.get = () => {
+      throw Error("unexpected_read");
+    };
+    f.storage.transaction = () => {
+      throw Error("unexpected_transaction");
+    };
+    await assert.rejects(
+      f.runtime.status(input),
+      (e) =>
+        e.safeCode === "capacity_legacy_read_scope_closed" ||
+        e.safeCode === "capacity_status_scope_rejected",
+    );
+    assert.equal(f.calls(), 0);
+  });
+}
+test("legacy read suppresses unknown codes and fields instead of producing review evidence", async () => {
+  const f = legacyReadFixture();
+  f.data.set("capacity/blocked", {
+    code: "synthetic-hidden-value",
+    at: f.at - 60000,
+    privateField: "another-hidden-value",
+  });
+  const r = await f.runtime.status({
+    operationId: f.prior,
+    includeLegacyValidation: true,
+  });
+  assert.equal(r.legacyValidation.block.code, "unrecognized");
+  assert.equal(r.legacyValidation.block.exactLegacyShape, false);
+  assert.equal(r.legacyValidation.observedLegacyBlock, undefined);
+  assert(!JSON.stringify(r).includes("hidden-value"));
+});
+
 test("expired lazy finance permits capacity status but blocks admission before provider reads", async () => {
   let resolutions = 0;
   const f = setup({
@@ -117,7 +248,7 @@ test("expired lazy finance permits capacity status but blocks admission before p
       throw Error("financial_supabase_protection_invalid_or_expired");
     },
   });
-  await f.runtime.status();
+  assert.equal((await f.runtime.status()).legacyReadVersion, 1);
   assert.equal(resolutions, 0);
   f.env.CAPACITY_FEED_ENABLED = "true";
   await assert.rejects(

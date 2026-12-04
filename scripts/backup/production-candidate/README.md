@@ -1,5 +1,14 @@
 # Isolated production backup preparation candidate
 
+Capacity-only operational qualification is prepared locally behind
+`CAPACITY_VALIDATION_ENABLED=false`. A future reviewed deployment may scope the
+existing renewal pipeline to one authenticated recovery operation for at most
+20 minutes while capture, dispatch, automatic renewal and cron remain disabled.
+Only metadata collectors/admission run; no capture/dispatch port is exposed by
+the validation controller. It preserves scheduled attempt counters, requires the
+same budget/protection/freshness checks and closes metadata gates/reservations.
+Installing or opening this window needs its own explicit production scope.
+
 Capacity criterion revision (2026-12-03, local candidate only): trusted deployment
 configuration may select `CAPACITY_ADMISSION_MODE=financial-inventory-v1` with
 the existing valid reviewed Supabase protection and financial policy. Native B2
@@ -160,3 +169,56 @@ had passed a real production recovery. RTO certification remains deferred.
 `restoreCachedStagingBatchSnapshot` usam a allowlist fixa de staging e o mesmo
 controle de cache/janela/idade. Nao substituem a rotina operacional. Estado e
 limites em `docs/backup-runner/staging-cache-integration-2026-11-26.md` no repo.
+
+## Exporter versions — local review candidate
+
+`exporter-version-transport.mjs` and `exporter-version-api.mjs` prepare an
+explicit version from the deployed exporter, even when the latest version is
+different after rollback. The beta Workers Versions API accepts an explicit
+`inherit.version_id`; legacy script upload endpoints do not. Upload uses
+`deploy=false`, followed by code/config readback and a separate deployment.
+No fallback to `latest`, settings PATCH, automatic retries or credential
+discovery is provided. Only the two dedicated backup exporters are allowed.
+
+The protected caller must supply an authenticated, metered fetcher, a live
+shared financial lease and an independently reviewed module manifest. Each
+API instance is bound to one Worker and limited to 32 provider calls, 4MiB
+sent and 12MiB received, including restore. No reserve, provider request or
+activation occurs by importing these modules. Cleanup may restore only the
+owned deployed version or confirm an already restored baseline; concurrent
+deployments are never overwritten. Newly uploaded inactive versions remain
+as history. These adapters are not yet wired into the recurring executor.
+
+Local correction on 2026-12-04: restoration also verifies the effective
+`R2_METADATA_ENABLED` setting. If baseline traffic is restored while this flag
+remains true, one same-code version with an explicit false flag is read back
+and deployed, inheriting the other bindings from the reviewed baseline ID.
+Failure or concurrent change remains unconfirmed; cleanup does not retry uploads.
+The closed deployment is confirmed against its exact ID, code/config and effective
+flag within the existing 32-call API cap. It need not have the original version ID.
+
+Renewal failures now retain their operation ID. Rejected claims preserve the
+existing block and append a separate refusal. Legacy blocks without identity
+remain rejected by default: `CAPACITY_VALIDATION_LEGACY_BLOCK_REVIEW_JSON` may
+pin only a separately observed and explicitly reviewed legacy block (version 1,
+priorOperationId and the exact block code/at). Both failed records, active prior
+pointer, single counter, age, absent running admission and absent prior review
+remain mandatory. This temporary deployment-only review must be cleared with
+the validation scope; it is never accepted from request input or ordinary cron.
+No real legacy record was inferred, installed or approved by these local tests.
+
+`capacity-version-ports.mjs` now binds them to the protected capacity-validation
+controller locally. `capacity-version-window.mjs` validates its complete reviewed
+budget profile before provider IO, including restore and nested source reads.
+The private operator candidate uses these ports without exporter settings PATCH.
+This is local integration only; it does not install or authorize a remote window.
+The lease remains 25 minutes, with eight minutes reserved for cleanup and a
+collection deadline reduced by the actual time remaining. Missing reviewed module
+manifests or insufficient time block opening. Full local suite after the
+reconciliation/effective-closure correction: 799 passing tests.
+
+The beta endpoint's availability/permissions and the real exporter metadata
+still require an authorized remote preflight. Client-side concurrency checks
+are not an atomic provider CAS; a coordinated exclusive maintenance window
+remains necessary. Review in the Supabase repo:
+`docs/backup-runner/production-e2-explicit-version-transport-review-2026-12-03.md`.
