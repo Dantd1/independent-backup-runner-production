@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createB2CapacityRuntime } from "../b2-capacity-runtime.mjs";
 import { createCapacityRuntime } from "../capacity-runtime.mjs";
 import { createRuntimeCapacitySources } from "../runtime-capacity-sources.mjs";
+import { validationEnv } from "./capacity-validation-env.mjs";
 
 function setup(mode) {
   let at = Date.parse("2026-11-30T14:00:00Z"),
@@ -150,6 +151,23 @@ test("B2 runtime: complete metered scan, closed lease, immutable timestamp and n
     f.runtime.latest(),
     (e) => e.safeCode === "b2_capacity_observation_expired",
   );
+});
+
+test("capacity-only validation refreshes B2 metadata with capture and dispatch closed", async () => {
+  const f = setup(), id = validationEnv(f.env, f.now());
+  f.env.B2_CAPACITY_PROBE_ENABLED = "false";
+  f.env.B2_CAPACITY_COLLECTION_ENABLED = "true";
+  f.env.CAPACITY_FEED_ENABLED = "true";
+  const r = await f.runtime.refresh({ ...f.input, operationId: id + "-b2" });
+  assert.equal(r.status, "b2_capacity_automatic_refresh_complete");
+  assert.equal(r.observation.fileBodiesRead, false);
+  assert.equal(f.env.CAPTURE_ENABLED, "false");
+  assert.equal(f.env.AUTOMATIC_DISPATCH_ENABLED, "false");
+  const calls = f.calls();
+  await assert.rejects(
+    f.runtime.refresh({ ...f.input, operationId: "capacity-auto-1-b2" }),
+  );
+  assert.equal(f.calls(), calls);
 });
 for (
   const mode of [

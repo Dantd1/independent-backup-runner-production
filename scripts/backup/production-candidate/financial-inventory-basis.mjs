@@ -29,6 +29,24 @@ export function financialInventoryPolicy(env, policy, at = Date.now()) {
   return value;
 }
 
+// Only fixed booleans leave the validator; never copy arbitrary response fields.
+export function financialAdmissionChecks(q, at = Date.now()) {
+  const f = q?.financialAdmission,
+    stop = monthlyBackupBudgetAt(at).stopMicroUSD;
+  return {
+    currentMonth: f?.monthUTC === new Date(at).toISOString().slice(0, 7),
+    observationCurrent: fresh(f?.observedAt, at),
+    reservationsPreserved: f?.priorReservationsPreserved === true,
+    protectedPricing: f?.pricingMode === "spend-cap-protected",
+    protectionMatches: typeof f?.protectionValidUntilUTC === "string" &&
+      f.protectionValidUntilUTC === q?.supabase?.protection?.validUntilUTC,
+    projectedFunded: count(f?.projectedMonthUpperMicroUSD) &&
+      f.projectedMonthUpperMicroUSD <= stop,
+    fullMonthFunded: count(f?.full31DayScenarioMicroUSD) &&
+      f.full31DayScenarioMicroUSD <= stop,
+  };
+}
+
 // Operation allowances are not provider balances. Supabase keeps its original
 // review date: checking its validity does not renew or re-date that evidence.
 export function validateFinancialInventoryQuota(q, at = Date.now()) {
@@ -101,16 +119,8 @@ export function validateFinancialInventoryQuota(q, at = Date.now()) {
       "capacity_cloudflare_headroom_required",
     );
   }
-  const f = q.financialAdmission;
   check(
-    f?.monthUTC === new Date(at).toISOString().slice(0, 7) &&
-      fresh(f.observedAt, at) && f.priorReservationsPreserved === true &&
-      f.pricingMode === "spend-cap-protected" &&
-      f.protectionValidUntilUTC === q.supabase.protection.validUntilUTC &&
-      count(f.projectedMonthUpperMicroUSD) &&
-      count(f.full31DayScenarioMicroUSD) &&
-      f.projectedMonthUpperMicroUSD <= monthlyBackupBudgetAt(at).stopMicroUSD &&
-      f.full31DayScenarioMicroUSD <= monthlyBackupBudgetAt(at).stopMicroUSD,
+    Object.values(financialAdmissionChecks(q, at)).every((v) => v === true),
     "capacity_financial_admission_expired_or_unfunded",
   );
   return q;
