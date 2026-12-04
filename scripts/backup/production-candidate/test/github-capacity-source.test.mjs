@@ -7,7 +7,6 @@ import {
   REVIEWED_BACKUP_WORKFLOWS,
 } from "../github-capacity-source.mjs";
 import { createSharedConsumptionAuthority } from "../shared-consumption.mjs";
-import { validationEnv } from "./capacity-validation-env.mjs";
 
 function setup(mode) {
   const at = Date.parse("2026-11-30T15:00:00Z"), data = new Map(), calls = [];
@@ -133,20 +132,6 @@ test("public GitHub policy uses four GETs, no credentials and the shared reserva
   );
   await assert.rejects(
     f.source.collect({ operationId: "capacity-auto-12345-github" }),
-  );
-  assert.equal(f.calls.length, 4);
-});
-
-test("capacity-only validation reads public workflows without opening capture", async () => {
-  const f = setup(),
-    id = validationEnv(f.env, Date.parse("2026-11-30T15:00:00Z"));
-  const r = await f.source.collect({ operationId: id + "-github" });
-  assert.equal(r.verified, true);
-  assert.equal(f.calls.length, 4);
-  assert.equal(f.env.CAPTURE_ENABLED, "false");
-  assert.equal(f.env.AUTOMATIC_DISPATCH_ENABLED, "false");
-  await assert.rejects(
-    f.source.collect({ operationId: "capacity-auto-1-github" }),
   );
   assert.equal(f.calls.length, 4);
 });

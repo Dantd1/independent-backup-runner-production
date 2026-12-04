@@ -11,7 +11,6 @@ import {
 import { validateAutomaticCapacity } from "./automatic-dispatch.mjs";
 import { validateFinancialCapacityAdmission } from "./financial-capacity-admission.mjs";
 import { financialInventoryPolicy } from "./financial-inventory-basis.mjs";
-import { capacityValidationActive } from "./capacity-validation-scope.mjs";
 
 const operation = (v) => typeof v === "string" && /^[a-z0-9-]{1,100}$/.test(v);
 const fresh = (s, at) =>
@@ -251,14 +250,6 @@ export function createCapacityRuntime(storage, env, {
     admit: (input) => observe(input, true),
     async status(input = {}) {
       check(
-        Object.keys(input).every((k) =>
-          ["operationId", "includeCapacity"].includes(k)
-        ) &&
-          (input.includeCapacity === undefined ||
-            typeof input.includeCapacity === "boolean"),
-        "capacity_status_scope_rejected",
-      );
-      check(
         input.operationId === undefined || operation(input.operationId),
         "capacity_operation_required",
       );
@@ -290,18 +281,6 @@ export function createCapacityRuntime(storage, env, {
         admissionMode,
         financialInventoryReview,
         renewalEnabled: env.AUTOMATIC_CAPACITY_RENEWAL_ENABLED === "true",
-        validationScope: {
-          enabled: env.CAPACITY_VALIDATION_ENABLED === "true",
-          active: capacityValidationActive(env, now()),
-        },
-        ...(env.CAPACITY_VALIDATION_RECONCILE_FAILED_ID
-          ? {
-            priorValidationReview: await storage.get(
-              "capacity-validation/review/" +
-                env.CAPACITY_VALIDATION_RECONCILE_FAILED_ID,
-            ),
-          }
-          : {}),
         feedEnabled: env.CAPACITY_FEED_ENABLED === "true",
         probeEnabled: env.CAPACITY_PROBE_ENABLED === "true",
         readerInstalled: typeof env.CLOUDFLARE_CAPACITY_READER === "string",
@@ -309,9 +288,6 @@ export function createCapacityRuntime(storage, env, {
         readerExpiresAt: env.CAPACITY_READER_EXPIRES_AT,
         policyConfigured: !!env.CAPACITY_POLICY_JSON,
         capacityCurrent: current,
-        ...(input.includeCapacity === true && current
-          ? { capacity: record }
-          : {}),
         observedAt: record?.observedAt,
         captureEnabled: env.CAPTURE_ENABLED === "true",
         dispatchEnabled: env.AUTOMATIC_DISPATCH_ENABLED === "true",
