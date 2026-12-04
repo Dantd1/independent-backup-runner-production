@@ -3,7 +3,6 @@ import { CAPACITY_ACCOUNT } from "./cloudflare-capacity-reader.mjs";
 import { readCloudflareSubscriptions } from "./cloudflare-subscriptions-read.mjs";
 import { requireSafe as check } from "./http.mjs";
 import { createR2ResourcePolicySource } from "./r2-resource-policy-source.mjs";
-import { capacityOperationEnabled } from "./capacity-validation-scope.mjs";
 
 // Subscription IDs are provider metadata observed with the existing reader,
 // not credential values or derivatives. Replacements require scope review.
@@ -78,7 +77,9 @@ export function createCloudflarePolicySource(env, {
   }
   function gate(operationId) {
     check(
-      available() && capacityOperationEnabled(env, operationId, now()) &&
+      available() && env.AUTOMATIC_CAPACITY_RENEWAL_ENABLED === "true" &&
+        env.CAPTURE_ENABLED === "true" &&
+        env.AUTOMATIC_DISPATCH_ENABLED === "true" &&
         /^capacity-auto-[0-9]{1,16}-cloudflare$/.test(operationId ?? ""),
       "cloudflare_policy_collection_disabled",
     );

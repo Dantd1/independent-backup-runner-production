@@ -106,9 +106,6 @@ export class BackupCoordinator extends DurableObject {
   renewAutomaticCapacity() {
     return this.capacityRenewal.renew();
   }
-  validateCapacityRenewal(input) {
-    return this.capacityRenewal.validate(input);
-  }
   recordAutomaticDispatch(input) {
     return this.automatic.dispatched(input);
   }
@@ -268,10 +265,6 @@ export class BackupCoordinator extends DurableObject {
 }
 
 const routes = {
-  "/consumer/recovery/capacity/validate-renewal": [
-    "recovery",
-    "validateCapacityRenewal",
-  ],
   "/consumer/recovery/capacity/status": ["recovery", "capacityStatus"],
   "/consumer/recovery/capacity/b2/status": ["recovery", "b2CapacityStatus"],
   "/consumer/recovery/capacity/b2/probe": ["recovery", "b2CapacityProbe"],
@@ -456,16 +449,8 @@ export default {
         ) {
           return reply(403, { status: "consumer_identity_denied" });
         }
-        // Capacity control methods accept only their narrow operation schema.
-        // The recovery identity was authenticated and checked above; these
-        // methods use installation bindings rather than request identities.
-        if (!["capacityStatus", "validateCapacityRenewal"].includes(method)) {
-          input.participant = role;
-          input.accountReference = env.BILLING_ACCOUNT_REFERENCE;
-        } else {
-          delete input.participant;
-          delete input.accountReference;
-        }
+        input.participant = role;
+        input.accountReference = env.BILLING_ACCOUNT_REFERENCE;
       }
       if (!metadataResource && (role === "storage" || role === "sites")) {
         input.kind = role;
