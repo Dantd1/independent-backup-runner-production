@@ -1,5 +1,14 @@
 # Isolated production backup preparation candidate
 
+Capacity-only operational qualification is prepared locally behind
+`CAPACITY_VALIDATION_ENABLED=false`. A future reviewed deployment may scope the
+existing renewal pipeline to one authenticated recovery operation for at most
+20 minutes while capture, dispatch, automatic renewal and cron remain disabled.
+Only metadata collectors/admission run; no capture/dispatch port is exposed by
+the validation controller. It preserves scheduled attempt counters, requires the
+same budget/protection/freshness checks and closes metadata gates/reservations.
+Installing or opening this window needs its own explicit production scope.
+
 Capacity criterion revision (2026-12-03, local candidate only): trusted deployment
 configuration may select `CAPACITY_ADMISSION_MODE=financial-inventory-v1` with
 the existing valid reviewed Supabase protection and financial policy. Native B2
