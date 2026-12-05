@@ -339,18 +339,9 @@ test("disabled renewal performs no IO; local enabled simulation omits Supabase c
 
 test("runner input preserves revised basis and still requires a live funded lease", () => {
   const capacity = fixture().build().capacity;
-  const config = configFixture(at);
-  config.quota.accountPartitions = {
-    version: 1,
-    buckets: [config.anchors.production, config.anchors.staging].map((a) => ({
-      name: a.b2Name,
-      storageCapBytes: 4000000000,
-    })),
-    otherStorageReservedBytes: 1000000000,
-  };
   const result = prepareAutomaticInput(
     {
-      config,
+      config: configFixture(at),
       execution: {
         limits: {
           maxUploadBytes: 64 * 1048576,

@@ -105,14 +105,6 @@ for (
 
 test("automatic input leaves room for health inside the funded 64 MiB total", () => {
   const at = Date.parse("2026-12-03T19:00:00Z"), config = fixture(at);
-  config.quota.accountPartitions = {
-    version: 1,
-    buckets: [config.anchors.production, config.anchors.staging].map((a) => ({
-      name: a.b2Name,
-      storageCapBytes: 4000000000,
-    })),
-    otherStorageReservedBytes: 1000000000,
-  };
   const input = {
     config,
     execution: {
