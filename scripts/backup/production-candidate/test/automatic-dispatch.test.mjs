@@ -248,16 +248,6 @@ test("failed, expired and absent operations latch; completed run observes full 1
 
 test("automatic input refreshes retention from trusted capacity, never mutates baseline", () => {
   const f = setup();
-  f.config.quota.accountPartitions = {
-    version: 1,
-    buckets: [f.config.anchors.production, f.config.anchors.staging].map((
-      a,
-    ) => ({
-      name: a.b2Name,
-      storageCapBytes: 4000000000,
-    })),
-    otherStorageReservedBytes: 1000000000,
-  };
   const input = {
     config: f.config,
     execution: {

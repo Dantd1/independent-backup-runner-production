@@ -12,11 +12,6 @@ import { validateAutomaticCapacity } from "./automatic-dispatch.mjs";
 import { validateFinancialCapacityAdmission } from "./financial-capacity-admission.mjs";
 import { financialInventoryPolicy } from "./financial-inventory-basis.mjs";
 import {
-  retentionSummaryFromError,
-  reviewRetentionProjection,
-  summarizeRetentionInventory,
-} from "./retention-review.mjs";
-import {
   capacityValidationActive,
   readLegacyCapacityValidation,
 } from "./capacity-validation-scope.mjs";
@@ -234,7 +229,6 @@ export function createCapacityRuntime(storage, env, {
       await storage.delete("capacity/active-operation");
       return result;
     } catch (error) {
-      const retentionSummary = retentionSummaryFromError(error);
       const code = /^[a-z_]{1,100}$/.test(error.safeCode ?? "")
         ? error.safeCode
         : "capacity_collection_failed";
@@ -243,7 +237,6 @@ export function createCapacityRuntime(storage, env, {
         completedAtUTC: new Date(now()).toISOString(),
         admit,
         code,
-        ...(retentionSummary ? { retentionSummary } : {}),
       });
       if (admit) {
         await storage.put("capacity/blocked", {
@@ -253,7 +246,6 @@ export function createCapacityRuntime(storage, env, {
         });
       }
       await storage.delete("capacity/active-operation");
-      if (retentionSummary) throw error;
       throw Object.assign(Error(code), { safeCode: code });
     }
   }
@@ -263,18 +255,11 @@ export function createCapacityRuntime(storage, env, {
     async status(input = {}) {
       check(
         Object.keys(input).every((k) =>
-          [
-            "operationId",
-            "includeCapacity",
-            "includeLegacyValidation",
-            "includeRetentionInventory",
-          ]
+          ["operationId", "includeCapacity", "includeLegacyValidation"]
             .includes(k)
         ) &&
           (input.includeCapacity === undefined ||
-            typeof input.includeCapacity === "boolean") &&
-          (input.includeRetentionInventory === undefined ||
-            typeof input.includeRetentionInventory === "boolean"),
+            typeof input.includeCapacity === "boolean"),
         "capacity_status_scope_rejected",
       );
       check(
@@ -295,41 +280,6 @@ export function createCapacityRuntime(storage, env, {
       const recordedOperation = input.operationId === undefined
         ? undefined
         : await storage.get("capacity/operation/" + input.operationId);
-      let retentionInventoryReview;
-      if (input.includeRetentionInventory === true) {
-        check(
-          env.CAPTURE_ENABLED === "false" &&
-            env.AUTOMATIC_DISPATCH_ENABLED === "false" &&
-            env.AUTOMATIC_CAPACITY_RENEWAL_ENABLED === "false",
-          "retention_diagnostic_requires_paused_capture",
-        );
-        const cached = await storage.get("b2-capacity/latest");
-        if (!cached) {
-          retentionInventoryReview = { available: false, diagnosticOnly: true };
-        } else {
-          const snapshot = summarizeRetentionInventory(cached, now());
-          retentionInventoryReview = {
-            available: true,
-            diagnosticOnly: true,
-            snapshot,
-            stateChanged: false,
-            capacityAdmitted: false,
-          };
-          try {
-            const configured = JSON.parse(env.CAPACITY_POLICY_JSON ?? "null");
-            retentionInventoryReview.projection = reviewRetentionProjection(
-              cached,
-              configured?.profile,
-              now(),
-            );
-          } catch (e) {
-            retentionInventoryReview.projectionUnavailableCode =
-              /^[a-z0-9_]{1,100}$/.test(e.safeCode ?? "")
-                ? e.safeCode
-                : "retention_policy_unavailable";
-          }
-        }
-      }
       const record = await storage.get("automatic/capacity");
       let current = false;
       try {
@@ -382,7 +332,6 @@ export function createCapacityRuntime(storage, env, {
         captureEnabled: env.CAPTURE_ENABLED === "true",
         dispatchEnabled: env.AUTOMATIC_DISPATCH_ENABLED === "true",
         recordedOperation,
-        ...(retentionInventoryReview ? { retentionInventoryReview } : {}),
       };
     },
   };

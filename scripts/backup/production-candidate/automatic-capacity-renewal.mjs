@@ -1,5 +1,4 @@
 import { requireSafe as check } from "./http.mjs";
-import { retentionSummaryFromError } from "./retention-review.mjs";
 import { dispatchAutomaticTick } from "./automatic-dispatch.mjs";
 import { financialInventoryPolicy } from "./financial-inventory-basis.mjs";
 import {
@@ -26,12 +25,7 @@ export function createAutomaticCapacityRenewal(storage, env, {
   now = Date.now,
   financialPolicy,
 } = {}) {
-  async function blocked(
-    code,
-    operationId,
-    acquired = false,
-    retentionSummary,
-  ) {
+  async function blocked(code, operationId, acquired = false) {
     await storage.transaction(async (tx) => {
       const previous = await tx.get("capacity/blocked");
       const refusal = {
@@ -46,12 +40,7 @@ export function createAutomaticCapacityRenewal(storage, env, {
         await tx.put("automatic-renewal/last-refusal", refusal);
       }
     });
-    return {
-      ready: false,
-      status: "automatic_capacity_renewal_blocked",
-      code,
-      ...(retentionSummary ? { retentionSummary } : {}),
-    };
+    return { ready: false, status: "automatic_capacity_renewal_blocked", code };
   }
   async function run(validation) {
     let validationId;
@@ -213,19 +202,13 @@ export function createAutomaticCapacityRenewal(storage, env, {
       };
     } catch (e) {
       const code = safe(e);
-      const retentionSummary = retentionSummaryFromError(e);
       if (acquired) {
         await storage.put(
           "automatic-renewal/operation/" + operationId,
-          {
-            phase: "failed",
-            code,
-            at: now(),
-            ...(retentionSummary ? { retentionSummary } : {}),
-          },
+          { phase: "failed", code, at: now() },
         );
       }
-      return await blocked(code, operationId, acquired, retentionSummary);
+      return await blocked(code, operationId, acquired);
     }
   }
   return {

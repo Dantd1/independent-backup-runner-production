@@ -12,11 +12,6 @@ import {
 } from "../automatic-dispatch.mjs";
 import { fixture } from "../fixture.mjs";
 import { validationEnv } from "./capacity-validation-env.mjs";
-import { retentionFixture } from "./retention-fixture.mjs";
-import {
-  requireRetentionFits,
-  reviewRetentionProjection,
-} from "../retention-review.mjs";
 
 function setup() {
   let at = Date.parse("2026-11-30T14:00:00Z"),
@@ -153,105 +148,6 @@ function setup() {
     now: () => at,
   };
 }
-test("scoped audited retention failure can proceed once to a capacity-only validation while preserving the old failure and funds", async () => {
-  const f = setup(),
-    at = f.now(),
-    prior = "capacity-auto-" + (at - 30 * 60000),
-    next = "capacity-auto-" + at,
-    code = "capacity_environment_retention_exceeds_guard";
-  validationEnv(f.env, at, next);
-  f.env.CAPACITY_VALIDATION_RECONCILE_FAILED_ID = prior;
-  const old = { phase: "failed", code, at: at - 60000 };
-  f.data.set("automatic-renewal/active", prior);
-  f.data.set("automatic-renewal/operation/" + prior, old);
-  f.data.set("capacity/operation/" + prior, {
-    phase: "failed",
-    code,
-    admit: true,
-    completedAtUTC: new Date(at - 61000).toISOString(),
-  });
-  f.data.set("capacity/blocked", { operationId: prior, code, at: at - 59000 });
-  f.data.set("capacity-validation/count/" + prior, 1);
-  f.env.CAPACITY_VALIDATION_RETENTION_REVIEW_JSON = JSON.stringify({
-    version: 1,
-    priorOperationId: prior,
-    nextOperationId: next,
-    code,
-    renewalFailedAt: at - 60000,
-    admissionCompletedAtUTC: new Date(at - 61000).toISOString(),
-    blockAt: at - 59000,
-    evidenceCommit: "a".repeat(40),
-  });
-  const before = structuredClone(f.data.get("monthly-backup-budget/2026-11"));
-  const protection = {
-    plan: "Pro",
-    spendCapEnabled: true,
-    allProjectsIncluded: true,
-    organizationRef: "a".repeat(20),
-    coveredItems: ["egress", "edge_function_invocations"],
-    approvalReference: "synthetic-only",
-    observedAtUTC: new Date(at - 86400000).toISOString(),
-    validUntilUTC: "2026-12-01T00:00:00Z",
-    periodEndUTC: "2026-12-01T00:00:00Z",
-  };
-  const renewal = createAutomaticCapacityRenewal(f.storage, f.env, {
-    automatic: f.automatic,
-    sources: f.sources,
-    admit: f.admit,
-    now: f.now,
-    financialPolicy: () => ({
-      options: { mode: "spend-cap-protected", sourceProtection: protection },
-    }),
-  });
-  const result = await renewal.validate({ operationId: next });
-  assert.equal(result.ready, true);
-  assert.equal(result.capacityOnlyValidation, true);
-  assert.equal(f.posts(), 0);
-  assert.deepEqual(f.data.get("automatic-renewal/operation/" + prior), old);
-  assert.deepEqual(f.data.get("monthly-backup-budget/2026-11"), before);
-  assert.equal(
-    f.data.get("capacity-validation/review/" + prior).priorBlock.at,
-    at - 59000,
-  );
-  assert.equal(f.data.get("capacity-validation/count/" + prior), 1);
-  assert.equal(f.data.get("capacity-validation/count/" + next), 1);
-  const repeated = await renewal.validate({ operationId: next });
-  assert.equal(repeated.ready, false);
-  assert.equal(f.posts(), 0);
-});
-
-test("failed renewal returns and stores the safe retention summary without preparing or dispatching a capture", async () => {
-  const f = setup(), r = retentionFixture(f.now());
-  r.profile.accountPartitions.buckets.forEach((b) =>
-    b.storageCapBytes = 4000000000
-  );
-  const before = structuredClone(f.data.get("monthly-backup-budget/2026-11"));
-  const renewal = createAutomaticCapacityRenewal(f.storage, f.env, {
-    automatic: f.automatic,
-    sources: f.sources,
-    now: f.now,
-    admit: async () =>
-      requireRetentionFits(
-        reviewRetentionProjection(r.inventory, r.profile, f.now()),
-      ),
-  });
-  const result = await dispatchWithCapacityRenewal(f.env, {
-    ...f.stub,
-    renewAutomaticCapacity: () => renewal.renew(),
-  }, f.options);
-  assert.equal(result.ready, false);
-  assert.equal(result.retentionSummary.buckets[1].headroomBytes, -7296256);
-  assert.equal(f.posts(), 0);
-  assert(!f.events.includes("prepare_dispatch"));
-  const id = f.data.get("automatic-renewal/active");
-  assert.equal(
-    f.data.get("automatic-renewal/operation/" + id).retentionSummary.buckets[1]
-      .totalStoredBytes,
-    2900000000,
-  );
-  assert.deepEqual(f.data.get("monthly-backup-budget/2026-11"), before);
-});
-
 test("renewal precedes exactly one dispatch and preserves ledger, sources run outside transactions", async () => {
   const f = setup(),
     ledger = structuredClone(f.data.get("monthly-backup-budget/2026-11"));
