@@ -43,6 +43,11 @@ function fixture() {
     otherMicroUSDPerAttempt: 17000,
     controlReserveMicroUSD: 200000,
     futureRetentionBytes: 2 * 62 * 16 * 1048576,
+    accountPartitions: {
+      version: 1,
+      otherStorageReservedBytes: 1000000000,
+      buckets: names.map((name) => ({ name, storageCapBytes: 4000000000 })),
+    },
     environmentGrowthBytes: Object.fromEntries(
       names.map((n) => [n, 62 * 16 * 1048576]),
     ),
@@ -145,6 +150,46 @@ function fixture() {
     consolidateSharedCapacity(input, at, { financialPolicy: policy() });
   return { input, env, policy, build };
 }
+
+test("one partition policy permits the candidate staging projection and travels unchanged into automatic runner input", () => {
+  const f = fixture();
+  f.input.inventory.buckets[1].totalStoredBytes = 2900000000;
+  f.input.inventory.totalStoredBytes = 3750000000;
+  assert.throws(f.build, /capacity_environment_retention_exceeds_guard/);
+  f.input.profile.accountPartitions.buckets[0].storageCapBytes = 3000000000;
+  f.input.profile.accountPartitions.buckets[1].storageCapBytes = 5000000000;
+  const result = f.build();
+  assert.deepEqual(
+    result.capacity.quota.accountPartitions,
+    f.input.profile.accountPartitions,
+  );
+  assert.equal(result.retention.review.buckets[1].storageCapBytes, 5000000000);
+  const config = configFixture(at);
+  config.anchors.production.b2Name = "xfinder-backup-production";
+  config.anchors.staging.b2Name = "xfinder-backup-staging-20261120";
+  const execution = {
+    limits: {
+      maxUploadBytes: 64 * 1048576,
+      maxDestinationBytes: 872 * 1048576,
+      maxDumpBytes: 64 * 1048576,
+      sourceLimits: { maxBytes: 64 * 1048576, maxRequests: 1024 },
+    },
+  };
+  config.quota.accountPartitions = structuredClone(
+    f.input.profile.accountPartitions,
+  );
+  assert.deepEqual(
+    prepareAutomaticInput({ config, execution }, result.capacity, at).config
+      .quota.accountPartitions,
+    f.input.profile.accountPartitions,
+  );
+  config.quota.accountPartitions.buckets[0].storageCapBytes = 4000000000;
+  config.quota.accountPartitions.buckets[1].storageCapBytes = 4000000000;
+  assert.throws(
+    () => prepareAutomaticInput({ config, execution }, result.capacity, at),
+    /automatic_partition_policy_drift/,
+  );
+});
 
 test("funded inventory criterion admits without fictional B2 balances or a redated Supabase meter", () => {
   const f = fixture(), before = structuredClone(f.input), r = f.build();
@@ -339,9 +384,20 @@ test("disabled renewal performs no IO; local enabled simulation omits Supabase c
 
 test("runner input preserves revised basis and still requires a live funded lease", () => {
   const capacity = fixture().build().capacity;
+  const config = configFixture(at);
+  config.anchors.production.b2Name = "xfinder-backup-production";
+  config.anchors.staging.b2Name = "xfinder-backup-staging-20261120";
+  config.quota.accountPartitions = {
+    version: 1,
+    buckets: [config.anchors.production, config.anchors.staging].map((a) => ({
+      name: a.b2Name,
+      storageCapBytes: 4000000000,
+    })),
+    otherStorageReservedBytes: 1000000000,
+  };
   const result = prepareAutomaticInput(
     {
-      config: configFixture(at),
+      config,
       execution: {
         limits: {
           maxUploadBytes: 64 * 1048576,

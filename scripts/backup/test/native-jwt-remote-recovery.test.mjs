@@ -116,10 +116,10 @@ test("bounded remote recovery decrypts only the retained staging key and blocks 
     rotationPerformed: false,
   });
   const t = { ...target(), bytes: ciphertext.length };
-  let calls = 0, counted = 0, oversized = false;
+  let calls = 0, counted = 0, oversized = false, throughLedger = false;
   const fetchImpl = async (url, options) => {
     calls++;
-    assert.equal(options.redirect, "error");
+    assert.equal(options.redirect, throughLedger ? "manual" : "error");
     if (url.endsWith("b2_authorize_account")) return Response.json(auth());
     if (url.endsWith("b2_get_file_info")) {
       return Response.json({
@@ -212,6 +212,7 @@ test("bounded remote recovery decrypts only the retained staging key and blocks 
       },
     }),
   };
+  throughLedger = true;
   const metered = await recoverNativeJwtThroughLedger(options, {
     env,
     operationId: "approved-native-recovery",
@@ -243,6 +244,7 @@ test("bounded remote recovery decrypts only the retained staging key and blocks 
     true,
   );
   assert(data.get("monthly-backup-budget/" + month).reservedMicroUSD > 0);
+  throughLedger = false;
   oversized = true;
   counted = 0;
   await assert.rejects(recoverNativeJwtFromB2(options), {

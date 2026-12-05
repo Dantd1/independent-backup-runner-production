@@ -3,6 +3,10 @@ import { integrateCloudflareCapacity } from "./cloudflare-capacity-control.mjs";
 import { validateFinancialCapacityAdmission } from "./financial-capacity-admission.mjs";
 import { FINANCIAL_INVENTORY_MODE } from "./financial-inventory-basis.mjs";
 import {
+  requireRetentionFits,
+  reviewRetentionProjection,
+} from "./retention-review.mjs";
+import {
   downloadCostUpperMicroUSD,
   monthlyBackupBudgetAt,
   uploadStorageReserveMicroUSD,
@@ -235,21 +239,8 @@ export function consolidateSharedCapacity(
         profile.futureRetentionBytes,
     "capacity_environment_growth_required",
   );
-  for (
-    const name of [
-      "xfinder-backup-production",
-      "xfinder-backup-staging-20261120",
-    ]
-  ) {
-    const bucket = inventory.buckets.find((b) => b.bucketName === name);
-    check(
-      bucket && count(bucket.totalStoredBytes) &&
-        count(profile.environmentGrowthBytes[name]) &&
-        bucket.totalStoredBytes + profile.environmentGrowthBytes[name] +
-              profile.uploadBytesPerAttempt <= 4000000000,
-      "capacity_environment_retention_exceeds_guard",
-    );
-  }
+  const retentionReview = reviewRetentionProjection(inventory, profile, at);
+  requireRetentionFits(retentionReview);
   let egressRemaining;
   if (!financialPolicy) {
     check(
@@ -335,6 +326,7 @@ export function consolidateSharedCapacity(
     upperMicroUSD: profile.otherMicroUSDPerAttempt,
   };
   const quota = {
+    accountPartitions: structuredClone(profile.accountPartitions),
     b2: financialPolicy
       ? {
         basis: "native-inventory-and-ledger",
@@ -423,6 +415,7 @@ export function consolidateSharedCapacity(
       futureGrowthBytes: profile.futureRetentionBytes,
       projectedBytes: retained,
       guardBytes: 9000000000,
+      review: retentionReview,
     },
     runtimeInstallationVerified: false,
     captureEnabled: false,

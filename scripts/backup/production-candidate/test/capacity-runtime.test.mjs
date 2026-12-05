@@ -9,6 +9,11 @@ import {
   readAutomaticInput,
 } from "../automatic-dispatch.mjs";
 import { fixture } from "../fixture.mjs";
+import { retentionFixture } from "./retention-fixture.mjs";
+import {
+  requireRetentionFits,
+  reviewRetentionProjection,
+} from "../retention-review.mjs";
 function setup(options = {}) {
   const at = Date.parse("2026-11-29T12:00:00Z"), data = new Map();
   let tail = Promise.resolve(), calls = 0;
@@ -108,6 +113,95 @@ function setup(options = {}) {
     calls: () => calls,
   };
 }
+
+test("paused status reads historical native cache without provider IO, writes or redating", async () => {
+  const f = setup(), r = retentionFixture(f.at - 86400000);
+  f.env.AUTOMATIC_CAPACITY_RENEWAL_ENABLED = "false";
+  f.data.set("b2-capacity/latest", {
+    ...r.inventory,
+    secret: "must_not_appear",
+  });
+  const p = JSON.parse(f.env.CAPACITY_POLICY_JSON);
+  p.profile = r.profile;
+  f.env.CAPACITY_POLICY_JSON = JSON.stringify(p);
+  const before = structuredClone([...f.data]);
+  const status = await f.runtime.status({ includeRetentionInventory: true });
+  assert.equal(status.retentionInventoryReview.available, true);
+  assert.equal(
+    status.retentionInventoryReview.snapshot.observationCurrent,
+    false,
+  );
+  assert.equal(
+    status.retentionInventoryReview.snapshot.observedAt,
+    r.inventory.observedAt,
+  );
+  assert.equal(status.retentionInventoryReview.capacityAdmitted, false);
+  assert.equal(status.capacityCurrent, false);
+  assert.equal(f.calls(), 0);
+  assert.deepEqual([...f.data], before);
+  assert(
+    !JSON.stringify(status.retentionInventoryReview).includes(
+      "must_not_appear",
+    ),
+  );
+});
+for (
+  const flag of [
+    "CAPTURE_ENABLED",
+    "AUTOMATIC_DISPATCH_ENABLED",
+    "AUTOMATIC_CAPACITY_RENEWAL_ENABLED",
+  ]
+) {
+  test(`retention cache diagnostics reject active ${flag}`, async () => {
+    const f = setup();
+    f.env[flag] = "true";
+    await assert.rejects(
+      f.runtime.status({ includeRetentionInventory: true }),
+      /retention_diagnostic_requires_paused_capture/,
+    );
+    assert.equal(f.calls(), 0);
+  });
+}
+test("new status does not invent cache or require a valid candidate policy to expose safe historical bytes", async () => {
+  const f = setup();
+  f.env.AUTOMATIC_CAPACITY_RENEWAL_ENABLED = "false";
+  assert.equal(
+    (await f.runtime.status({ includeRetentionInventory: true }))
+      .retentionInventoryReview.available,
+    false,
+  );
+  f.data.set("b2-capacity/latest", retentionFixture(f.at).inventory);
+  const r = (await f.runtime.status({ includeRetentionInventory: true }))
+    .retentionInventoryReview;
+  assert.equal(r.snapshot.totalStoredBytes, 3750000000);
+  assert(r.projectionUnavailableCode);
+  assert.equal(r.projection, undefined);
+});
+test("failed admission preserves a trusted numerical summary and does not publish a new capacity", async () => {
+  const r = retentionFixture(Date.parse("2026-11-29T12:00:00Z"));
+  r.profile.accountPartitions.buckets.forEach((b) =>
+    b.storageCapBytes = 4000000000
+  );
+  const f = setup({
+    consolidate: () =>
+      requireRetentionFits(
+        reviewRetentionProjection(
+          r.inventory,
+          r.profile,
+          Date.parse(r.inventory.observedAt),
+        ),
+      ),
+  });
+  f.env.CAPACITY_FEED_ENABLED = "true";
+  await assert.rejects(
+    f.runtime.admit(f.input),
+    /capacity_environment_retention_exceeds_guard/,
+  );
+  const op = f.data.get("capacity/operation/" + f.input.operationId);
+  assert.equal(op.retentionSummary.buckets[1].headroomBytes, -7296256);
+  assert.equal(f.data.get("automatic/capacity"), undefined);
+  assert.equal(f.data.get("capacity/active-operation"), undefined);
+});
 
 function legacyReadFixture() {
   const f = setup(), prior = "capacity-auto-" + (f.at - 30 * 60000);
