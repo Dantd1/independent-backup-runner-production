@@ -1,0 +1,373 @@
+import { requireSafe as check } from "./http.mjs";
+import { limitedBody } from "./limited-body.mjs";
+
+const uuid = (s) =>
+  /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(s ?? "");
+const sha = (s) => /^[a-f0-9]{40}$/.test(s ?? "");
+const canonical = (v) =>
+  JSON.stringify(
+    v,
+    (_, x) =>
+      x && typeof x === "object" && !Array.isArray(x)
+        ? Object.fromEntries(
+          Object.entries(x).sort(([a], [b]) => a.localeCompare(b)),
+        )
+        : x,
+  );
+const same = (a, b) => canonical(a) === canonical(b);
+const fields = [
+  "version",
+  "reviewId",
+  "dispatchId",
+  "operationId",
+  "runId",
+  "jobId",
+  "workflowId",
+  "repository",
+  "projectRef",
+  "failedHead",
+  "fixedHead",
+  "reason",
+  "fromUTC",
+  "untilUTC",
+  "evidenceCommit",
+];
+
+export function automaticFailureReviewScope(env, at = Date.now()) {
+  check(
+    env.AUTOMATIC_FAILURE_REVIEW_ENABLED === "true",
+    "automatic_review_disabled",
+  );
+  let scope;
+  try {
+    scope = JSON.parse(env.AUTOMATIC_FAILURE_REVIEW_JSON);
+  } catch {
+    check(false, "automatic_review_scope_required");
+  }
+  check(
+    scope && Object.keys(scope).length === fields.length &&
+      Object.keys(scope).every((k) => fields.includes(k)) &&
+      scope.version === 1 &&
+      uuid(scope.reviewId) && uuid(scope.dispatchId) &&
+      /^\d{1,20}$/.test(scope.runId) && /^\d{1,20}$/.test(scope.jobId) &&
+      /^\d{1,20}$/.test(scope.workflowId) &&
+      scope.operationId === "gha-" + scope.runId + "-1-capture" &&
+      scope.repository === env.BACKUP_REPOSITORY &&
+      /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(scope.repository) &&
+      scope.projectRef === env.PROJECT_REF &&
+      /^[a-z]{20}$/.test(scope.projectRef) &&
+      sha(scope.failedHead) && sha(scope.fixedHead) &&
+      scope.failedHead !== scope.fixedHead && sha(scope.evidenceCommit) &&
+      scope.reason === "account_partition_policy_required",
+    "automatic_review_scope_rejected",
+  );
+  const from = Date.parse(scope.fromUTC), until = Date.parse(scope.untilUTC);
+  check(
+    Number.isFinite(from) && Number.isFinite(until) && from <= at &&
+      at < until &&
+      until - from > 0 && until - from <= 25 * 60000,
+    "automatic_review_window_expired",
+  );
+  check(
+    [
+      "CAPTURE_ENABLED",
+      "AUTOMATIC_DISPATCH_ENABLED",
+      "AUTOMATIC_CAPACITY_RENEWAL_ENABLED",
+    ]
+      .every((k) => env[k] === "false"),
+    "automatic_review_requires_closed_dispatch",
+  );
+  return scope;
+}
+
+export function automaticFailureReviewStatus(env, at = Date.now()) {
+  try {
+    const s = automaticFailureReviewScope(env, at);
+    return { enabled: true, reviewId: s.reviewId, untilUTC: s.untilUTC };
+  } catch {
+    return { enabled: false };
+  }
+}
+
+function receipt(audit) {
+  return {
+    reviewId: audit.reviewId,
+    dispatchId: audit.dispatchId,
+    operationId: audit.operationId,
+    runId: audit.runId,
+    phase: audit.phase,
+    reviewedAtUTC: audit.reviewedAtUTC,
+    ...(audit.rolledBackAtUTC
+      ? { rolledBackAtUTC: audit.rolledBackAtUTC }
+      : {}),
+    failedOperationPreserved: true,
+    budgetReservationsPreserved: true,
+    successHealthUnchanged: true,
+    monthlyCounterUnchanged: true,
+    captureTriggered: false,
+  };
+}
+
+export function createAutomaticFailureReview(
+  storage,
+  env,
+  { fetcher = fetch, now = Date.now } = {},
+) {
+  async function github(scope) {
+    check(
+      typeof env.GITHUB_DISPATCH_TOKEN === "string" &&
+        env.GITHUB_DISPATCH_TOKEN.length >= 16 &&
+        Date.parse(env.GITHUB_DISPATCH_EXPIRES_AT) > now(),
+      "automatic_review_github_identity_unavailable",
+    );
+    let requests = 0, receivedBytes = 0;
+    async function get(suffix) {
+      check(++requests <= 3, "automatic_review_github_limit");
+      const r = await fetcher(
+        "https://api.github.com/repos/" + scope.repository + "/" + suffix,
+        {
+          method: "GET",
+          redirect: "manual",
+          signal: AbortSignal.timeout(15000),
+          headers: {
+            Authorization: "Bearer " + env.GITHUB_DISPATCH_TOKEN,
+            Accept: "application/vnd.github+json",
+            "User-Agent": "xfinder-backup-review",
+            "X-GitHub-Api-Version": "2022-11-28",
+          },
+        },
+      );
+      check(r.ok && !r.redirected, "automatic_review_github_read_refused");
+      const bytes = await limitedBody(r, 131072);
+      receivedBytes += bytes.length;
+      check(receivedBytes <= 262144, "automatic_review_github_byte_limit");
+      try {
+        return JSON.parse(new TextDecoder().decode(bytes));
+      } catch {
+        check(false, "automatic_review_github_json_required");
+      }
+    }
+    const run = await get("actions/runs/" + scope.runId);
+    check(
+      String(run.id) === scope.runId && run.run_attempt === 1 &&
+        String(run.workflow_id) === scope.workflowId &&
+        run.head_branch === "automation" &&
+        run.head_sha === scope.failedHead &&
+        run.event === "workflow_dispatch" &&
+        run.status === "completed" && run.conclusion === "failure" &&
+        run.display_title === "Production E2 " + scope.dispatchId &&
+        run.repository?.full_name === scope.repository &&
+        Date.parse(run.updated_at) <= now(),
+      "automatic_review_failed_run_unconfirmed",
+    );
+    const jobs = await get(
+      "actions/runs/" + scope.runId + "/jobs?filter=latest&per_page=5",
+    );
+    const job = jobs.jobs?.[0];
+    check(
+      jobs.total_count === 1 && jobs.jobs.length === 1 &&
+        String(job.id) === scope.jobId && job.name === "capture" &&
+        job.status === "completed" && job.conclusion === "failure" &&
+        job.steps?.filter((s) => s.conclusion === "failure").length === 1 &&
+        job.steps.some((s) =>
+          s.name === "Claim one coordinator intent and capture" &&
+          s.conclusion === "failure"
+        ) &&
+        job.steps.some((s) =>
+          s.name === "Remove private inputs and backup clients" &&
+          s.conclusion === "success"
+        ),
+      "automatic_review_job_cleanup_unconfirmed",
+    );
+    const ref = await get("git/ref/heads/automation");
+    check(
+      ref.object?.sha === scope.fixedHead,
+      "automatic_review_fixed_head_drift",
+    );
+    return {
+      requests,
+      receivedBytes,
+      runCompletedAtUTC: run.updated_at,
+      fixedHead: scope.fixedHead,
+    };
+  }
+  return {
+    async execute(input) {
+      check(
+        input && Object.keys(input).length === 2 && uuid(input.reviewId) &&
+          ["status", "reconcile", "rollback"].includes(input.action),
+        "automatic_review_input_rejected",
+      );
+      const key = "automatic/reconciliation/" + input.reviewId;
+      if (input.action === "status") {
+        const audit = await storage.get(key);
+        if (audit) {
+          return {
+            status: "automatic_failure_review_observed",
+            found: true,
+            ...receipt(audit),
+          };
+        }
+        const summary = automaticFailureReviewStatus(env, now());
+        let target;
+        if (summary.enabled && summary.reviewId === input.reviewId) {
+          const s = automaticFailureReviewScope(env, now());
+          const op = await storage.get("operation/" + s.operationId);
+          const active = await storage.get("active-operation");
+          const pending = await storage.get("automatic/pending");
+          target = {
+            operationId: s.operationId,
+            failedOperationMatched: op?.phase === "failed" &&
+              op.reason === s.reason,
+            failedActiveMatched: active?.operationId === s.operationId &&
+              active.phase === "failed",
+            noSourceRequests: op?.sourceRequests === 0 &&
+              active?.sourceRequests === 0,
+            pendingMatched: pending?.dispatchId === s.dispatchId &&
+              pending.operationId === s.operationId &&
+              pending.runId === s.runId,
+            providerVerificationRequired: true,
+          };
+        }
+        return {
+          status: "automatic_failure_review_observed",
+          found: false,
+          reviewId: input.reviewId,
+          ...(target ? { target } : {}),
+        };
+      }
+      const scope = automaticFailureReviewScope(env, now());
+      check(
+        scope.reviewId === input.reviewId,
+        "automatic_review_identity_rejected",
+      );
+      const provider = input.action === "reconcile"
+        ? await github(scope)
+        : undefined;
+      // Network reads finish before the transaction. Revalidate the window and
+      // every storage predicate inside it; no await of external IO in the atom.
+      return storage.transaction(async (tx) => {
+        automaticFailureReviewScope(env, now());
+        const prior = await tx.get(key);
+        if (input.action === "reconcile" && prior) {
+          check(
+            prior.phase === "reviewed" &&
+              prior.dispatchId === scope.dispatchId &&
+              prior.operationId === scope.operationId,
+            "automatic_review_already_rolled_back",
+          );
+          return {
+            status: "automatic_failure_already_reviewed",
+            ...receipt(prior),
+          };
+        }
+        const active = await tx.get("active-operation"),
+          operation = await tx.get("operation/" + scope.operationId);
+        check(
+          active?.operationId === scope.operationId &&
+            active.phase === "failed" &&
+            active.reason === scope.reason && operation?.phase === "failed" &&
+            operation.operationId === scope.operationId &&
+            operation.reason === scope.reason &&
+            operation.projectRef === scope.projectRef &&
+            operation.repository === scope.repository &&
+            active.sourceRequests === 0 && operation.sourceRequests === 0,
+          "automatic_review_failed_lease_unconfirmed",
+        );
+        const last = await tx.get("last-attempt");
+        check(
+          last?.operationId === scope.operationId && last.phase === "failed" &&
+            last.reason === scope.reason && Number.isSafeInteger(last.at) &&
+            Number.isSafeInteger(operation.startedAt) &&
+            operation.startedAt > 0 &&
+            operation.startedAt <= last.at && last.at <= now(),
+          "automatic_review_last_attempt_changed",
+        );
+        const health = await tx.get("success-health");
+        check(
+          !health ||
+            health.operationId !== scope.operationId &&
+              Date.parse(health.completedAt) <= last.at,
+          "automatic_review_new_success_conflict",
+        );
+        const month = new Date(operation.startedAt).toISOString().slice(0, 7),
+          countKey = "automatic/count/" + month,
+          count = await tx.get(countKey);
+        check(
+          Number.isSafeInteger(count) && count > 0 && count <= 62,
+          "automatic_review_counter_required",
+        );
+        const pending = await tx.get("automatic/pending");
+        if (input.action === "rollback") {
+          check(
+            prior?.phase === "reviewed" &&
+              prior.operationId === scope.operationId &&
+              prior.dispatchId === scope.dispatchId && !pending &&
+              prior.evidenceCommit === scope.evidenceCommit &&
+              prior.provider.fixedHead === scope.fixedHead &&
+              count === prior.counter && same(health, prior.successHealth),
+            "automatic_review_rollback_conflict",
+          );
+          const audit = {
+            ...prior,
+            phase: "rolled_back",
+            rolledBackAtUTC: new Date(now()).toISOString(),
+          };
+          await tx.put("automatic/pending", prior.pending);
+          await tx.put(key, audit);
+          return {
+            status: "automatic_failure_review_rolled_back",
+            ...receipt(audit),
+          };
+        }
+        check(
+          pending?.dispatchId === scope.dispatchId &&
+            pending.operationId === scope.operationId &&
+            pending.runId === scope.runId && pending.phase === "claimed" &&
+            Object.keys(pending).every((k) =>
+              ["dispatchId", "createdAt", "phase", "operationId", "runId"]
+                .includes(k)
+            ) &&
+            same(await tx.get("automatic/intent/" + scope.dispatchId), pending),
+          "automatic_review_pending_intent_changed",
+        );
+        const indexKey = "automatic/reconciliation-by-intent/" +
+            scope.dispatchId,
+          previousId = await tx.get(indexKey);
+        if (previousId) {
+          check(
+            (await tx.get("automatic/reconciliation/" + previousId))?.phase ===
+              "rolled_back",
+            "automatic_review_intent_already_reviewed",
+          );
+        }
+        const audit = {
+          format: "automatic-failure-review-v1",
+          reviewId: scope.reviewId,
+          dispatchId: scope.dispatchId,
+          operationId: scope.operationId,
+          runId: scope.runId,
+          phase: "reviewed",
+          reviewedAtUTC: new Date(now()).toISOString(),
+          reason: scope.reason,
+          evidenceCommit: scope.evidenceCommit,
+          provider,
+          pending,
+          counter: count,
+          countKey,
+          successHealth: health,
+          ...(previousId ? { previousReviewId: previousId } : {}),
+        };
+        // Do not edit operation/active-operation/last-attempt/health, the monthly
+        // counter or any ledger/reservation key. Only archive and unlatch intent.
+        await tx.put(key, audit);
+        await tx.put(indexKey, scope.reviewId);
+        await tx.delete("automatic/pending");
+        return {
+          status: "automatic_failure_reviewed_retry_not_dispatched",
+          ...receipt(audit),
+        };
+      });
+    },
+  };
+}
