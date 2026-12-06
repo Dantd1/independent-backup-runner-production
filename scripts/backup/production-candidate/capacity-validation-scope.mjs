@@ -67,6 +67,8 @@ export async function readLegacyCapacityValidation(
     "capacity_metric_limit_required",
     "capacity_validation_prior_failure_not_reconciled",
     "capacity_validation_prior_review_required",
+    "capacity_environment_retention_exceeds_guard",
+    "http_response_rejected",
   ]);
   const phase = (v) =>
     ["failed", "running", "complete"].includes(v) ? v : "unrecognized";
@@ -92,12 +94,17 @@ export async function readLegacyCapacityValidation(
         present: Boolean(renewal),
         phase: phase(renewal?.phase),
         code: code(renewal?.code),
+        ...(Number.isSafeInteger(renewal?.at) ? { failedAt: renewal.at } : {}),
       },
       admission: {
         present: Boolean(admission),
         phase: phase(admission?.phase),
         code: code(admission?.code),
         admit: admission?.admit === true,
+        ...(typeof admission?.completedAtUTC === "string" &&
+            Number.isFinite(Date.parse(admission.completedAtUTC))
+          ? { completedAtUTC: admission.completedAtUTC }
+          : {}),
       },
       block: {
         present: Boolean(block),
@@ -105,6 +112,7 @@ export async function readLegacyCapacityValidation(
         operationMatchesPrior: block?.operationId === prior,
         code: code(block?.code),
         exactLegacyShape: Boolean(legacyShape),
+        ...(Number.isSafeInteger(block?.at) ? { at: block.at } : {}),
       },
       ...(legacyShape
         ? { observedLegacyBlock: { code: block.code, at: block.at } }
@@ -159,10 +167,115 @@ export async function reviewFailedCapacityValidation(tx, env, nextId, at) {
   const admission = await tx.get("capacity/operation/" + priorId);
   const block = await tx.get("capacity/blocked");
   const reviewKey = "capacity-validation/review/" + priorId;
+  if (renewal?.code === "http_response_rejected") {
+    let reviewed;
+    try {
+      reviewed = JSON.parse(
+        env.CAPACITY_VALIDATION_TRANSPORT_FAILURE_REVIEW_JSON ?? "null",
+      );
+    } catch {
+      reviewed = null;
+    }
+    const b2 = await tx.get("b2-capacity/operation/" + priorId + "-b2");
+    const completed = Date.parse(b2?.completedAtUTC);
+    check(
+      reviewed?.version === 1 &&
+        Object.keys(reviewed).sort().join() ===
+          [
+            "version",
+            "priorOperationId",
+            "nextOperationId",
+            "code",
+            "renewalFailedAt",
+            "blockAt",
+            "b2CompletedAtUTC",
+            "evidenceCommit",
+          ].sort().join() &&
+        reviewed.priorOperationId === priorId &&
+        reviewed.nextOperationId === nextId &&
+        reviewed.code === "http_response_rejected" &&
+        /^[a-f0-9]{40}$/.test(reviewed.evidenceCommit ?? "") &&
+        renewal.phase === "failed" && Number.isSafeInteger(renewal.at) &&
+        renewal.at >= Number(match[1]) && renewal.at <= at &&
+        reviewed.renewalFailedAt === renewal.at &&
+        admission === undefined && !await tx.get("capacity/active-operation") &&
+        block?.operationId === priorId && block.code === renewal.code &&
+        Number.isSafeInteger(block.at) && block.at >= renewal.at &&
+        block.at <= at &&
+        reviewed.blockAt === block.at && b2?.phase === "complete" &&
+        Number.isFinite(completed) && completed >= Number(match[1]) &&
+        completed <= renewal.at &&
+        reviewed.b2CompletedAtUTC === b2.completedAtUTC &&
+        await tx.get("capacity-validation/count/" + priorId) === 1 &&
+        !await tx.get(reviewKey) &&
+        !env.CAPACITY_VALIDATION_RETENTION_REVIEW_JSON &&
+        !env.CAPACITY_VALIDATION_LEGACY_BLOCK_REVIEW_JSON,
+      "capacity_transport_prior_review_required",
+    );
+    await tx.put(reviewKey, {
+      status: "failed_capacity_validation_reviewed",
+      priorOperationId: priorId,
+      nextOperationId: nextId,
+      code: renewal.code,
+      reviewedAtUTC: new Date(at).toISOString(),
+      priorFailureAndBlockPreserved: true,
+      reservationsPreserved: true,
+      transportFailureReviewed: true,
+      admissionWasAbsent: true,
+      reviewedFailure: structuredClone(reviewed),
+    });
+    return;
+  }
+  check(
+    !env.CAPACITY_VALIDATION_TRANSPORT_FAILURE_REVIEW_JSON,
+    "capacity_transport_review_wrong_failure",
+  );
   const legacy = reviewedLegacyBlock(env, priorId, block, at);
+  let retentionReview;
+  if (renewal?.code === "capacity_environment_retention_exceeds_guard") {
+    try {
+      retentionReview = JSON.parse(
+        env.CAPACITY_VALIDATION_RETENTION_REVIEW_JSON ?? "null",
+      );
+    } catch {
+      retentionReview = null;
+    }
+    const completed = Date.parse(admission?.completedAtUTC);
+    check(
+      retentionReview?.version === 1 &&
+        Object.keys(retentionReview).sort().join() ===
+          [
+            "version",
+            "priorOperationId",
+            "nextOperationId",
+            "code",
+            "renewalFailedAt",
+            "admissionCompletedAtUTC",
+            "blockAt",
+            "evidenceCommit",
+          ].sort().join() &&
+        retentionReview.priorOperationId === priorId &&
+        retentionReview.nextOperationId === nextId &&
+        retentionReview.code === renewal.code &&
+        /^[a-f0-9]{40}$/.test(retentionReview.evidenceCommit ?? "") &&
+        Number.isSafeInteger(renewal.at) && renewal.at >= Number(match[1]) &&
+        renewal.at <= at &&
+        Number.isFinite(completed) && completed >= Number(match[1]) &&
+        completed <= at &&
+        Number.isSafeInteger(block?.at) && block.at >= Number(match[1]) &&
+        block.at <= at &&
+        retentionReview.renewalFailedAt === renewal.at &&
+        retentionReview.admissionCompletedAtUTC === admission.completedAtUTC &&
+        retentionReview.blockAt === block.at && block.operationId === priorId &&
+        block.code === renewal.code,
+      "capacity_retention_prior_review_required",
+    );
+  }
   check(
     renewal?.phase === "failed" &&
-      renewal.code === "capacity_metric_limit_required" &&
+      (renewal.code === "capacity_metric_limit_required" &&
+          !env.CAPACITY_VALIDATION_RETENTION_REVIEW_JSON ||
+        Boolean(retentionReview)) &&
       admission?.phase === "failed" && admission.admit === true &&
       admission.code === renewal.code &&
       (block?.operationId === priorId && block.code === renewal.code ||
@@ -179,6 +292,18 @@ export async function reviewFailedCapacityValidation(tx, env, nextId, at) {
     reviewedAtUTC: new Date(at).toISOString(),
     priorFailureAndBlockPreserved: true,
     reservationsPreserved: true,
+    ...(retentionReview
+      ? {
+        retentionFailureReviewed: true,
+        evidenceCommit: retentionReview.evidenceCommit,
+        reviewedFailure: structuredClone(retentionReview),
+        priorBlock: {
+          operationId: block.operationId,
+          code: block.code,
+          at: block.at,
+        },
+      }
+      : {}),
     ...(legacy ? { legacyBlockReviewed: true, priorBlock: block } : {}),
   });
 }
