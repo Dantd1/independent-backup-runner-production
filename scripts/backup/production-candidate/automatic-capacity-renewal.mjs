@@ -1,5 +1,4 @@
-import { requireSafe as check, safeHttpDiagnostic } from "./http.mjs";
-import { retentionSummaryFromError } from "./retention-review.mjs";
+import { requireSafe as check } from "./http.mjs";
 import { dispatchAutomaticTick } from "./automatic-dispatch.mjs";
 import { financialInventoryPolicy } from "./financial-inventory-basis.mjs";
 import {
@@ -26,20 +25,13 @@ export function createAutomaticCapacityRenewal(storage, env, {
   now = Date.now,
   financialPolicy,
 } = {}) {
-  async function blocked(
-    code,
-    operationId,
-    acquired = false,
-    retentionSummary,
-    sourceDiagnostic,
-  ) {
+  async function blocked(code, operationId, acquired = false) {
     await storage.transaction(async (tx) => {
       const previous = await tx.get("capacity/blocked");
       const refusal = {
         code,
         at: now(),
         ...(operationId ? { operationId } : {}),
-        ...(sourceDiagnostic ? { sourceDiagnostic } : {}),
       };
       if (acquired || !previous) {
         await tx.put("capacity/blocked", refusal);
@@ -48,13 +40,7 @@ export function createAutomaticCapacityRenewal(storage, env, {
         await tx.put("automatic-renewal/last-refusal", refusal);
       }
     });
-    return {
-      ready: false,
-      status: "automatic_capacity_renewal_blocked",
-      code,
-      ...(retentionSummary ? { retentionSummary } : {}),
-      ...(sourceDiagnostic ? { sourceDiagnostic } : {}),
-    };
+    return { ready: false, status: "automatic_capacity_renewal_blocked", code };
   }
   async function run(validation) {
     let validationId;
@@ -78,7 +64,7 @@ export function createAutomaticCapacityRenewal(storage, env, {
     ) {
       return { ready: false, status: "automatic_capacity_renewal_disabled" };
     }
-    let operationId, acquired = false, collectingSource = null;
+    let operationId, acquired = false;
     try {
       const funded = financialInventoryPolicy(env, financialPolicy, now());
       const requiredSources = funded
@@ -141,7 +127,6 @@ export function createAutomaticCapacityRenewal(storage, env, {
       acquired = true;
       const observations = {};
       for (const name of requiredSources) {
-        collectingSource = name;
         check(
           capacityOperationEnabled(env, operationId, now()),
           "automatic_capacity_renewal_disabled",
@@ -171,7 +156,6 @@ export function createAutomaticCapacityRenewal(storage, env, {
         );
         observations[name] = value;
       }
-      collectingSource = null;
       // Recheck the oldest observation after the last source; never redates a snapshot.
       check(
         requiredSources.every((n) => fresh(observations[n].observedAt, now())),
@@ -218,34 +202,13 @@ export function createAutomaticCapacityRenewal(storage, env, {
       };
     } catch (e) {
       const code = safe(e);
-      const retentionSummary = retentionSummaryFromError(e);
-      const http = safeHttpDiagnostic(e?.httpDiagnostic);
-      const sourceDiagnostic = names.includes(collectingSource)
-        ? {
-          source: collectingSource,
-          httpStatus: http?.status ?? null,
-          operation: http?.operation ?? null,
-        }
-        : undefined;
       if (acquired) {
         await storage.put(
           "automatic-renewal/operation/" + operationId,
-          {
-            phase: "failed",
-            code,
-            at: now(),
-            ...(retentionSummary ? { retentionSummary } : {}),
-            ...(sourceDiagnostic ? { sourceDiagnostic } : {}),
-          },
+          { phase: "failed", code, at: now() },
         );
       }
-      return await blocked(
-        code,
-        operationId,
-        acquired,
-        retentionSummary,
-        sourceDiagnostic,
-      );
+      return await blocked(code, operationId, acquired);
     }
   }
   return {
