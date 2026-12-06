@@ -228,77 +228,127 @@ function setup() {
   };
 }
 
-test("audit of a cron failure and one paused renewal are atomic; no capture or old funds reset", async () => {
-  const f = setup(), at = f.now(), failed = at - 30 * 60000;
-  const prior = "capacity-auto-" + Math.floor(failed / 900000);
-  const next = "capacity-auto-" + at;
-  validationEnv(f.env, at, next);
-  f.env.GITHUB_CAPACITY_AUTH_MODE = "existing-dispatch-token-v1";
-  f.env.CAPACITY_VALIDATION_RECONCILE_FAILED_ID = prior;
-  const code = "http_response_rejected";
-  const sourceDiagnostic = { source: "github", httpStatus: 403 };
-  const old = { phase: "failed", code, at: failed, sourceDiagnostic };
-  f.data.set("automatic-renewal/active", prior);
-  f.data.set("automatic-renewal/operation/" + prior, old);
-  f.data.set("capacity/blocked", {
-    operationId: prior,
-    code,
-    at: failed,
-    sourceDiagnostic,
-  });
-  f.data.set("b2-capacity/operation/" + prior + "-b2", {
-    phase: "complete",
-    completedAtUTC: new Date(failed).toISOString(),
-  });
-  f.env.CAPACITY_VALIDATION_AUTOMATIC_FAILURE_REVIEW_JSON = JSON.stringify({
-    version: 1,
-    priorOperationId: prior,
-    nextOperationId: next,
-    code,
-    source: "github",
-    httpStatus: 403,
-    renewalFailedAt: failed,
-    blockAt: failed,
-    evidenceCommit: "a".repeat(40),
-  });
-  const budget = structuredClone(f.data.get("monthly-backup-budget/2026-11"));
-  const renewal = createAutomaticCapacityRenewal(f.storage, f.env, {
-    automatic: f.automatic,
-    sources: f.sources,
-    admit: f.admit,
-    now: f.now,
-    financialPolicy: () => ({
-      options: {
-        mode: "spend-cap-protected",
-        sourceProtection: {
-          plan: "Pro",
-          spendCapEnabled: true,
-          allProjectsIncluded: true,
-          organizationRef: "a".repeat(20),
-          coveredItems: ["egress", "edge_function_invocations"],
-          approvalReference: "synthetic-only",
-          observedAtUTC: new Date(at - 86400000).toISOString(),
-          validUntilUTC: "2026-12-01T00:00:00Z",
-          periodEndUTC: "2026-12-01T00:00:00Z",
-        },
-      },
-    }),
-  });
-  const result = await renewal.validate({ operationId: next });
-  assert.equal(result.ready, true);
-  assert.equal(result.capacityOnlyValidation, true);
-  assert.equal(
-    f.data.get("capacity-validation/review/" + prior)
-      .automaticCronFailureReviewed,
-    true,
+for (const incident of ["github", "cloudflare"]) {
+  test(
+    "audit of a " + incident +
+      " cron failure and one paused renewal are atomic; no capture or old funds reset",
+    async () => {
+      const f = setup(), metadata = incident === "cloudflare";
+      const failed = metadata
+        ? Date.parse("2026-12-06T19:53:01.928Z")
+        : f.now() - 30 * 60000;
+      if (metadata) {
+        f.advance(failed + 30 * 60000 - f.now());
+        for (
+          const prefix of [
+            "monthly-backup-budget/",
+            "monthly-backup-admission/",
+          ]
+        ) {
+          f.data.set(prefix + "2026-12", {
+            ...f.data.get(prefix + "2026-11"),
+            month: "2026-12",
+            validUntilUTC: "2027-01-01T00:00:00Z",
+          });
+        }
+        f.env.GITHUB_DISPATCH_EXPIRES_AT = "2027-02-26T00:00:00Z";
+        f.data.set("automatic-renewal/last-refusal", {
+          operationId: "capacity-auto-1996213",
+        });
+      }
+      const at = f.now(), month = metadata ? "2026-12" : "2026-11";
+      const prior = "capacity-auto-" + Math.floor(failed / 900000);
+      const next = "capacity-auto-" + at;
+      validationEnv(f.env, at, next);
+      f.env.GITHUB_CAPACITY_AUTH_MODE = "existing-dispatch-token-v1";
+      f.env.CAPACITY_VALIDATION_RECONCILE_FAILED_ID = prior;
+      const code = metadata
+        ? "r2_resource_metadata_collection_failed"
+        : "http_response_rejected";
+      const sourceDiagnostic = {
+        source: incident,
+        httpStatus: metadata ? null : 403,
+      };
+      const old = { phase: "failed", code, at: failed, sourceDiagnostic };
+      f.data.set("automatic-renewal/active", prior);
+      f.data.set("automatic-renewal/operation/" + prior, old);
+      f.data.set("capacity/blocked", {
+        operationId: prior,
+        code,
+        at: failed,
+        sourceDiagnostic,
+      });
+      f.data.set("b2-capacity/operation/" + prior + "-b2", {
+        phase: "complete",
+        completedAtUTC: new Date(failed).toISOString(),
+      });
+      f.env.CAPACITY_VALIDATION_AUTOMATIC_FAILURE_REVIEW_JSON = JSON.stringify({
+        version: 1,
+        priorOperationId: prior,
+        nextOperationId: next,
+        code,
+        ...sourceDiagnostic,
+        renewalFailedAt: failed,
+        blockAt: failed,
+        evidenceCommit: "a".repeat(40),
+      });
+      const budget = structuredClone(
+        f.data.get("monthly-backup-budget/" + month),
+      );
+      const renewal = createAutomaticCapacityRenewal(f.storage, f.env, {
+        automatic: f.automatic,
+        sources: f.sources,
+        admit: f.admit,
+        now: f.now,
+        financialPolicy: () => ({
+          options: {
+            mode: "spend-cap-protected",
+            sourceProtection: {
+              plan: "Pro",
+              spendCapEnabled: true,
+              allProjectsIncluded: true,
+              organizationRef: "a".repeat(20),
+              coveredItems: ["egress", "edge_function_invocations"],
+              approvalReference: "synthetic-only",
+              observedAtUTC: new Date(at - 86400000).toISOString(),
+              validUntilUTC: metadata
+                ? "2027-01-01T00:00:00Z"
+                : "2026-12-01T00:00:00Z",
+              periodEndUTC: metadata
+                ? "2027-01-01T00:00:00Z"
+                : "2026-12-01T00:00:00Z",
+            },
+          },
+        }),
+      });
+      const result = await renewal.validate({ operationId: next });
+      assert.equal(result.ready, true);
+      assert.equal(result.capacityOnlyValidation, true);
+      assert.equal(
+        f.data.get("capacity-validation/review/" + prior)
+          .automaticCronFailureReviewed,
+        true,
+      );
+      assert.deepEqual(f.data.get("automatic-renewal/operation/" + prior), old);
+      assert.deepEqual(f.data.get("monthly-backup-budget/" + month), budget);
+      if (metadata) {
+        assert.equal(
+          f.data.get("automatic-renewal/last-refusal").operationId,
+          "capacity-auto-1996213",
+        );
+        assert.equal(f.data.get("capacity-validation/count/" + next), 1);
+        assert.equal(
+          f.data.get("automatic-renewal/operation/" + next).phase,
+          "complete",
+        );
+      }
+      assert.equal(f.data.get("capacity/blocked"), undefined);
+      const repeated = await renewal.validate({ operationId: next });
+      assert.equal(repeated.ready, false);
+      assert.equal(f.posts(), 0);
+    },
   );
-  assert.deepEqual(f.data.get("automatic-renewal/operation/" + prior), old);
-  assert.deepEqual(f.data.get("monthly-backup-budget/2026-11"), budget);
-  assert.equal(f.data.get("capacity/blocked"), undefined);
-  const repeated = await renewal.validate({ operationId: next });
-  assert.equal(repeated.ready, false);
-  assert.equal(f.posts(), 0);
-});
+}
 test("scoped audited retention failure can proceed once to a capacity-only validation while preserving the old failure and funds", async () => {
   const f = setup(),
     at = f.now(),

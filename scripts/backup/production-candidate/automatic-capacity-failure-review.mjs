@@ -1,5 +1,18 @@
 import { requireSafe as check } from "./http.mjs";
 
+function supportedIncident(prior, review) {
+  if (review.source === "github") {
+    return review.code === "http_response_rejected" &&
+      review.httpStatus === 403;
+  }
+  const failedAt = Date.parse("2026-12-06T19:53:01.928Z");
+  return prior === "capacity-auto-1996207" &&
+    review.source === "cloudflare" &&
+    review.code === "r2_resource_metadata_collection_failed" &&
+    review.httpStatus === null && review.renewalFailedAt === failedAt &&
+    review.blockAt === failedAt;
+}
+
 // Invoked only inside the next paused validation's claim transaction. This is
 // an audit of a normal cron-slot failure, not of a timestamp-named validation.
 export async function reviewAutomaticCapacityFailure(tx, env, nextId, at) {
@@ -33,8 +46,7 @@ export async function reviewAutomaticCapacityFailure(tx, env, nextId, at) {
       review.nextOperationId === nextId &&
       /^[a-f0-9]{40}$/.test(review.evidenceCommit ?? "") &&
       env.GITHUB_CAPACITY_AUTH_MODE === "existing-dispatch-token-v1" &&
-      review.code === "http_response_rejected" &&
-      review.source === "github" && review.httpStatus === 403 &&
+      supportedIncident(prior, review) &&
       renewal?.phase === "failed" && renewal.code === review.code &&
       renewal.capacityOnlyValidation !== true &&
       Number.isSafeInteger(renewal.at) &&
