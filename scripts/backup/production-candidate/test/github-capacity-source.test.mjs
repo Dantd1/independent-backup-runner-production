@@ -9,7 +9,7 @@ import {
 import { createSharedConsumptionAuthority } from "../shared-consumption.mjs";
 import { validationEnv } from "./capacity-validation-env.mjs";
 
-function setup(mode, config = {}) {
+function setup(mode) {
   const at = Date.parse("2026-11-30T15:00:00Z"), data = new Map(), calls = [];
   let tail = Promise.resolve();
   const view = (m) => ({
@@ -49,14 +49,6 @@ function setup(mode, config = {}) {
     AUTOMATIC_CAPACITY_RENEWAL_ENABLED: "true",
     CAPTURE_ENABLED: "true",
     AUTOMATIC_DISPATCH_ENABLED: "true",
-    ...(config.auth
-      ? {
-        GITHUB_CAPACITY_AUTH_MODE: "existing-dispatch-token-v1",
-        BACKUP_REPOSITORY: "Dantd1/independent-backup-runner-production",
-        GITHUB_DISPATCH_TOKEN: "github_pat_synthetic_not_a_real_secret_123456",
-        GITHUB_DISPATCH_EXPIRES_AT: new Date(at + 86400000).toISOString(),
-      }
-      : {}),
   };
   const authority = createSharedConsumptionAuthority(storage, {
     accountReference: env.BILLING_ACCOUNT_REFERENCE,
@@ -69,18 +61,10 @@ function setup(mode, config = {}) {
     fetcher: async (url, options) => {
       calls.push(url);
       assert.equal(options.method, "GET");
-      assert.equal(
-        options.headers.Authorization,
-        config.auth ? "Bearer " + env.GITHUB_DISPATCH_TOKEN : undefined,
-      );
+      assert.equal(options.headers.Authorization, undefined);
       assert.equal(options.redirect, "manual");
-      if (
-        mode === "http" && (!config.failAt || calls.length === config.failAt)
-      ) {
-        return new Response("private provider body", {
-          status: config.status ?? 403,
-          headers: config.headers,
-        });
+      if (mode === "http") {
+        return new Response("private provider body", { status: 403 });
       }
       if (mode === "json") {
         return new Response("private provider body", { status: 200 });
@@ -132,90 +116,6 @@ function setup(mode, config = {}) {
     },
   });
   return { source, env, data, calls };
-}
-
-test("explicit authenticated mode uses the existing token for exactly four approved GETs", async () => {
-  const f = setup(undefined, { auth: true });
-  const r = await f.source.collect({
-    operationId: "capacity-auto-1996143-github",
-  });
-  assert.equal(r.authenticationUsed, true);
-  assert.equal(f.calls.length, 4);
-  assert(!JSON.stringify(r).includes(f.env.GITHUB_DISPATCH_TOKEN));
-});
-for (
-  const kind of ["missing", "expired", "invalid_mode", "wrong_repo", "newline"]
-) {
-  test(
-    "authenticated mode refuses " + kind + " before any reserve or network",
-    async () => {
-      const f = setup(undefined, { auth: true });
-      if (kind === "missing") delete f.env.GITHUB_DISPATCH_TOKEN;
-      if (kind === "expired") {
-        f.env.GITHUB_DISPATCH_EXPIRES_AT = "2026-11-29T00:00:00Z";
-      }
-      if (kind === "invalid_mode") f.env.GITHUB_CAPACITY_AUTH_MODE = "fallback";
-      if (kind === "wrong_repo") f.env.BACKUP_REPOSITORY = "other/repo";
-      if (kind === "newline") f.env.GITHUB_DISPATCH_TOKEN += "\r\nInjected: x";
-      assert.equal(f.source.supported, false);
-      const before = structuredClone([...f.data]);
-      await assert.rejects(
-        f.source.collect({ operationId: "capacity-auto-1996143-github" }),
-      );
-      assert.equal(f.calls.length, 0);
-      assert.deepEqual([...f.data], before);
-    },
-  );
-}
-for (const failAt of [1, 2, 3, 4]) {
-  test(
-    "403 at ordinal " + failAt +
-      " retains sanitized metadata, closes lease and never retries anonymously",
-    async () => {
-      const f = setup("http", {
-        auth: true,
-        failAt,
-        headers: {
-          "x-ratelimit-limit": "5000",
-          "x-ratelimit-remaining": "0",
-          "x-ratelimit-reset": "1796529900",
-          "retry-after": "60",
-          "set-cookie": "must_not_appear",
-          "location": "https://unsafe.invalid/must_not_appear",
-        },
-      });
-      await assert.rejects(
-        f.source.collect({ operationId: "capacity-auto-1996143-github" }),
-        (e) => {
-          assert.equal(e.safeCode, "http_response_rejected");
-          assert.equal(e.githubDiagnostic.ordinal, failAt);
-          assert.equal(
-            e.githubDiagnostic.environment,
-            failAt <= 2 ? "staging" : "production",
-          );
-          assert.equal(
-            e.githubDiagnostic.endpoint,
-            failAt % 2 ? "repository" : "workflow_directory",
-          );
-          assert.equal(e.githubDiagnostic.classification, "primary_rate_limit");
-          assert.equal(e.githubDiagnostic.rateLimitRemaining, 0);
-          assert(!JSON.stringify(e).includes("private provider body"));
-          assert(!JSON.stringify(e).includes("must_not_appear"));
-          assert(!JSON.stringify(e).includes(f.env.GITHUB_DISPATCH_TOKEN));
-          return true;
-        },
-      );
-      assert.equal(f.calls.length, failAt);
-      assert.equal(
-        f.data.get("shared-consumer/capacity-auto-1996143-github").closed,
-        true,
-      );
-      await assert.rejects(
-        f.source.collect({ operationId: "capacity-auto-1996143-github" }),
-      );
-      assert.equal(f.calls.length, failAt);
-    },
-  );
 }
 test("public GitHub policy uses four GETs, no credentials and the shared reservation", async () => {
   const f = setup();

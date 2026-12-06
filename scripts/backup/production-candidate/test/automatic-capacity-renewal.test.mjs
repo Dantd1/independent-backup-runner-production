@@ -57,35 +57,6 @@ test("admission failures are not falsely assigned to the last provider", async (
   assert.equal(r.sourceDiagnostic, undefined);
   assert.equal(f.posts(), 0);
 });
-test("GitHub refusal metadata persists without body, token or automatic retry", async () => {
-  const f = setup();
-  let calls = 0;
-  f.sources.github.collect = async () => {
-    calls++;
-    throw Object.assign(Error(), {
-      safeCode: "http_response_rejected",
-      httpDiagnostic: { status: 403, operation: "other_request" },
-      githubDiagnostic: {
-        environment: "staging",
-        endpoint: "repository",
-        ordinal: 1,
-        authenticated: true,
-        httpStatus: 403,
-        rateLimitRemaining: 0,
-        body: "must_not_appear",
-        token: "must_not_appear",
-      },
-    });
-  };
-  const r = await f.renewal.renew();
-  assert.equal(r.sourceDiagnostic.github.classification, "primary_rate_limit");
-  const block = f.data.get("capacity/blocked");
-  assert.deepEqual(block.sourceDiagnostic.github, r.sourceDiagnostic.github);
-  assert(!JSON.stringify([...f.data]).includes("must_not_appear"));
-  await f.renewal.renew();
-  assert.equal(calls, 1);
-  assert.equal(f.posts(), 0);
-});
 import { retentionFixture } from "./retention-fixture.mjs";
 import {
   requireRetentionFits,

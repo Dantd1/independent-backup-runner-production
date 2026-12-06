@@ -1,5 +1,4 @@
 import { requireSafe as check, safeHttpDiagnostic } from "./http.mjs";
-import { safeGitHubResponseDiagnostic } from "./github-response-diagnostic.mjs";
 import { retentionSummaryFromError } from "./retention-review.mjs";
 import { dispatchAutomaticTick } from "./automatic-dispatch.mjs";
 import { financialInventoryPolicy } from "./financial-inventory-basis.mjs";
@@ -226,10 +225,6 @@ export function createAutomaticCapacityRenewal(storage, env, {
           source: collectingSource,
           httpStatus: http?.status ?? null,
           operation: http?.operation ?? null,
-          ...(collectingSource === "github" &&
-              safeGitHubResponseDiagnostic(e.githubDiagnostic)
-            ? { github: safeGitHubResponseDiagnostic(e.githubDiagnostic) }
-            : {}),
         }
         : undefined;
       if (acquired) {
