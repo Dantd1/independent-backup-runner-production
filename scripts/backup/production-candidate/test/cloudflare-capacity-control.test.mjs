@@ -21,6 +21,7 @@ const account = () => ({
     dimensions: { actionType },
     sum: { requests: 5 },
   })),
+  kvTotal: [{ sum: { requests: 10 } }],
   workers: [{ sum: { requests: 20, cpuTimeUs: 1001 } }],
 });
 function collector(change = () => {}) {
@@ -43,6 +44,8 @@ function collector(change = () => {}) {
       assert.equal(body.variables.accountTag, CAPACITY_ACCOUNT);
       assert(!body.query.includes("bucketName"));
       assert(!body.query.includes("namespaceId"));
+      assert.match(body.query, /kvTotal: kvOperationsAdaptiveGroups/);
+      assert.match(body.query, /kvTotal:[^\n]+\{ sum \{ requests \} \}/);
       data = { data: { viewer: { accounts: [account()] } } };
     } else data = { success: true, result: { unknownBillingLayout: [] } };
     change(data, url, calls.length);
@@ -101,6 +104,7 @@ test("fixed four reads collect account-wide windows; R2 upper bound and CPU roun
   assert.equal(result.usage.day.workerCpuMs, 2);
   assert.equal(result.billingMetricsParsed, false);
   assert.equal(result.allProviderCapacityReady, false);
+  assert.equal(result.kvReconciledAccountTotal, true);
   assert(!JSON.stringify(result).includes(token));
 });
 test("capacity reaches the existing automatic gate only with all other current providers", async () => {
@@ -113,6 +117,79 @@ test("capacity reaches the existing automatic gate only with all other current p
   assert.equal(result.otherCostUpperMicroUSD, 1000);
   assert(!("captureEnabled" in result));
   assert(!("scheduleEnabled" in result));
+});
+
+test("missing action uses aggregate remainder, never an assumed zero", async () => {
+  const f = collector((data, url) => {
+    if (!url.endsWith("/graphql")) return;
+    data.data.viewer.accounts[0].kv.pop();
+  });
+  const result = await collectCloudflareCapacity(token, {
+    issuerId,
+    now: () => at,
+    ...f,
+  });
+  assert.deepEqual([result.usage.day.kvReads, result.usage.day.kvLists], [
+    10,
+    5,
+  ]);
+  assert.equal(f.calls.length, 4);
+  const p = policy();
+  p.metrics.kvLists.limit = 104;
+  assert.throws(
+    () => integrateCloudflareCapacity(base(), result, p, at),
+    /automatic_capacity_headroom_rejected/,
+  );
+});
+
+test("every partial action subset bounds the underlying read/list usage", async () => {
+  const actions = ["read", "list", "write", "delete"], actual = [3, 5, 7, 11];
+  for (let mask = 0; mask < 16; mask++) {
+    const f = collector((data, url) => {
+      if (!url.endsWith("/graphql")) return;
+      const a = data.data.viewer.accounts[0];
+      a.kvTotal = [{ sum: { requests: 26 } }];
+      a.kv = actions.flatMap((actionType, i) =>
+        mask & (1 << i)
+          ? [{ dimensions: { actionType }, sum: { requests: actual[i] } }]
+          : []
+      );
+    });
+    const result = await collectCloudflareCapacity(token, {
+      issuerId,
+      now: () => at,
+      ...f,
+    });
+    for (const window of ["day", "month"]) {
+      assert(result.usage[window].kvReads >= actual[0]);
+      assert(result.usage[window].kvLists >= actual[1]);
+      assert(result.usage[window].kvReads <= 26);
+      assert(result.usage[window].kvLists <= 26);
+      if (mask === 15) {
+        assert.deepEqual([
+          result.usage[window].kvReads,
+          result.usage[window].kvLists,
+        ], actual.slice(0, 2));
+      }
+    }
+    assert.equal(f.calls.length, 4);
+  }
+});
+
+test("explicit aggregate zero proves zero; missing aggregate cannot", async () => {
+  const f = collector((data, url) => {
+    if (!url.endsWith("/graphql")) return;
+    const a = data.data.viewer.accounts[0];
+    a.kv = [];
+    a.kvTotal = [{ sum: { requests: 0 } }];
+  });
+  const result = await collectCloudflareCapacity(token, {
+    issuerId,
+    now: () => at,
+    ...f,
+  });
+  assert.equal(result.usage.day.kvReads, 0);
+  assert.equal(result.usage.day.kvLists, 0);
 });
 
 test("December queries retain the November billing-cycle portion, without extra requests", async () => {
@@ -272,7 +349,49 @@ for (
       "missing CPU",
       (d) => delete d.data.viewer.accounts[0].workers[0].sum.cpuTimeUs,
     ],
-    ["missing KV list", (d) => d.data.viewer.accounts[0].kv.pop()],
+    ["missing KV total", (d) => delete d.data.viewer.accounts[0].kvTotal],
+    ["empty KV total", (d) => d.data.viewer.accounts[0].kvTotal = []],
+    ["missing KV groups", (d) => delete d.data.viewer.accounts[0].kv],
+    [
+      "inconsistent KV total",
+      (d) => d.data.viewer.accounts[0].kvTotal[0].sum.requests = 9,
+    ],
+    [
+      "negative KV total",
+      (d) => d.data.viewer.accounts[0].kvTotal[0].sum.requests = -1,
+    ],
+    [
+      "fractional KV total",
+      (d) => d.data.viewer.accounts[0].kvTotal[0].sum.requests = 10.5,
+    ],
+    [
+      "saturated KV total",
+      (d) =>
+        d.data.viewer.accounts[0].kvTotal = Array(128).fill({
+          sum: { requests: 1 },
+        }),
+    ],
+    [
+      "saturated KV groups",
+      (d) =>
+        d.data.viewer.accounts[0].kv = Array(128).fill({
+          dimensions: { actionType: "read" },
+          sum: { requests: 0 },
+        }),
+    ],
+    [
+      "overflowing KV total",
+      (d) =>
+        d.data.viewer.accounts[0].kvTotal = [{
+          sum: { requests: Number.MAX_SAFE_INTEGER },
+        }, { sum: { requests: 1 } }],
+    ],
+    ["overflowing classified KV", (d) => {
+      d.data.viewer.accounts[0].kvTotal = [{
+        sum: { requests: Number.MAX_SAFE_INTEGER },
+      }];
+      d.data.viewer.accounts[0].kv[0].sum.requests = Number.MAX_SAFE_INTEGER;
+    }],
     [
       "unknown KV operation",
       (d) => d.data.viewer.accounts[0].kv[0].dimensions.actionType = "unknown",

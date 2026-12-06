@@ -2,10 +2,247 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   capacityOperationEnabled,
+  readLegacyCapacityValidation,
   requireCapacityValidation,
   reviewFailedCapacityValidation,
 } from "../capacity-validation-scope.mjs";
 import { validationEnv } from "./capacity-validation-env.mjs";
+
+function transportReviewFixture() {
+  const f = reviewFixture();
+  const failedAt = f.now - 20000;
+  const completedAtUTC = new Date(failedAt - 5000).toISOString();
+  f.data.set("automatic-renewal/operation/" + f.prior, {
+    phase: "failed",
+    code: "http_response_rejected",
+    at: failedAt,
+  });
+  f.data.delete("capacity/operation/" + f.prior);
+  f.data.set("capacity/blocked", {
+    operationId: f.prior,
+    code: "http_response_rejected",
+    at: failedAt + 1,
+  });
+  f.data.set("b2-capacity/operation/" + f.prior + "-b2", {
+    phase: "complete",
+    completedAtUTC,
+  });
+  f.review = {
+    version: 1,
+    priorOperationId: f.prior,
+    nextOperationId: f.next,
+    code: "http_response_rejected",
+    renewalFailedAt: failedAt,
+    blockAt: failedAt + 1,
+    b2CompletedAtUTC: completedAtUTC,
+    evidenceCommit: "a".repeat(40),
+  };
+  f.env.CAPACITY_VALIDATION_TRANSPORT_FAILURE_REVIEW_JSON = JSON.stringify(
+    f.review,
+  );
+  return f;
+}
+
+function kvReviewFixture() {
+  const f = transportReviewFixture(),
+    previous = "capacity-auto-" + (Number(f.prior.slice(14)) - 3600000);
+  f.data.get("automatic-renewal/operation/" + f.prior).code =
+    "capacity_kv_metric_missing";
+  const admissionCompletedAtUTC = new Date(f.review.renewalFailedAt - 1)
+    .toISOString();
+  f.data.set("capacity/operation/" + f.prior, {
+    phase: "failed",
+    admit: true,
+    code: "capacity_kv_metric_missing",
+    completedAtUTC: admissionCompletedAtUTC,
+  });
+  f.data.get("capacity/blocked").code = "capacity_kv_metric_missing";
+  f.data.set("capacity-validation/review/" + previous, {
+    status: "failed_capacity_validation_reviewed",
+    priorOperationId: previous,
+    nextOperationId: f.prior,
+    code: "http_response_rejected",
+    transportFailureReviewed: true,
+    admissionWasAbsent: true,
+    priorFailureAndBlockPreserved: true,
+    reservationsPreserved: true,
+  });
+  f.review.code = "capacity_kv_metric_missing";
+  f.review.previousReviewOperationId = previous;
+  f.review.admissionCompletedAtUTC = admissionCompletedAtUTC;
+  f.previous = previous;
+  delete f.env.CAPACITY_VALIDATION_TRANSPORT_FAILURE_REVIEW_JSON;
+  f.env.CAPACITY_VALIDATION_KV_FAILURE_REVIEW_JSON = JSON.stringify(f.review);
+  return f;
+}
+
+test("KV review appends only its own audit and preserves the earlier HTTP audit, failure and funds", async () => {
+  const f = kvReviewFixture(), before = structuredClone([...f.data]);
+  await reviewFailedCapacityValidation(f.tx, f.env, f.next, f.now);
+  for (const [k, v] of before) assert.deepEqual(f.data.get(k), v);
+  const r = f.data.get("capacity-validation/review/" + f.prior);
+  assert.equal(r.kvFailureReviewed, true);
+  assert.equal(r.previousReviewOperationId, f.previous);
+  assert.equal(r.admissionWasAbsent, false);
+  assert.equal(r.failedAdmissionPreserved, true);
+  assert.equal(f.data.get("capacity/operation/" + f.prior).phase, "failed");
+  await assert.rejects(
+    reviewFailedCapacityValidation(f.tx, f.env, f.next, f.now),
+  );
+});
+
+for (
+  const [name, edit] of Object.entries({
+    missingApproval: (f) =>
+      delete f.env.CAPACITY_VALIDATION_KV_FAILURE_REVIEW_JSON,
+    missingPreviousAudit: (f) =>
+      f.data.delete("capacity-validation/review/" + f.previous),
+    previousWrongTarget: (f) =>
+      f.data.get("capacity-validation/review/" + f.previous).nextOperationId =
+        f.next,
+    previousNotPreserved: (f) =>
+      f.data.get("capacity-validation/review/" + f.previous)
+        .reservationsPreserved = false,
+    sourcePhaseMismatch: (f) =>
+      f.data.get("automatic-renewal/operation/" + f.prior).sourceDiagnostic = {
+        source: "cloudflare",
+      },
+    missingFailedAdmission: (f) =>
+      f.data.delete("capacity/operation/" + f.prior),
+    successfulAdmission: (f) =>
+      f.data.get("capacity/operation/" + f.prior).phase = "complete",
+    wrongAdmissionCode: (f) =>
+      f.data.get("capacity/operation/" + f.prior).code = "other",
+    admissionTimestampDrift: (f) =>
+      f.review.admissionCompletedAtUTC = new Date(f.now).toISOString(),
+    laterSuccess: (f) =>
+      f.data.set("capacity/last-admission", {
+        operationId: f.next,
+        admittedAtUTC: new Date(f.now).toISOString(),
+      }),
+    oldHTTPApproval: (f) =>
+      f.env.CAPACITY_VALIDATION_TRANSPORT_FAILURE_REVIEW_JSON = JSON.stringify(
+        f.review,
+      ),
+    unknownReason: (f) => f.review.code = "other",
+    changedTimestamp: (f) => f.review.renewalFailedAt++,
+    inventedHTTP: (f) => f.review.httpStatus = 200,
+    wrongNext: (f) => f.review.nextOperationId = f.prior,
+    previousBindingDrift: (f) => f.review.previousReviewOperationId = f.next,
+    admissionNotAttempted: (f) =>
+      f.data.get("capacity/operation/" + f.prior).admit = false,
+    activeAdmission: (f) => f.data.set("capacity/active-operation", f.prior),
+    wrongCount: (f) => f.data.set("capacity-validation/count/" + f.prior, 2),
+    b2NotComplete: (f) =>
+      f.data.get("b2-capacity/operation/" + f.prior + "-b2").phase = "failed",
+  })
+) {
+  test("KV review rejects " + name + " without altering state", async () => {
+    const f = kvReviewFixture();
+    edit(f);
+    if (name !== "missingApproval") {
+      f.env.CAPACITY_VALIDATION_KV_FAILURE_REVIEW_JSON = JSON.stringify(
+        f.review,
+      );
+    }
+    const before = structuredClone([...f.data]);
+    await assert.rejects(
+      reviewFailedCapacityValidation(f.tx, f.env, f.next, f.now),
+    );
+    assert.deepEqual([...f.data], before);
+  });
+}
+
+test("scoped legacy read recognizes the KV code without admitting or changing state", async () => {
+  const f = kvReviewFixture();
+  f.env.CAPACITY_LEGACY_READ_OPERATION_ID = f.prior;
+  f.env.CAPACITY_LEGACY_READ_FROM_UTC = new Date(f.now - 1000).toISOString();
+  f.env.CAPACITY_LEGACY_READ_UNTIL_UTC = new Date(f.now + 1000).toISOString();
+  const before = structuredClone([...f.data]),
+    storage = { transaction: (fn) => fn(f.tx) };
+  const r = await readLegacyCapacityValidation(storage, f.env, {
+    operationId: f.prior,
+    includeLegacyValidation: true,
+  }, f.now);
+  assert.equal(r.renewal.code, "capacity_kv_metric_missing");
+  assert.equal(r.admission.present, true);
+  assert.equal(r.admission.code, "capacity_kv_metric_missing");
+  assert.deepEqual([...f.data], before);
+});
+
+test("audited HTTP failure before admission preserves original records, funds and unknown HTTP", async () => {
+  const f = transportReviewFixture(), before = structuredClone([...f.data]);
+  await reviewFailedCapacityValidation(f.tx, f.env, f.next, f.now);
+  const audit = f.data.get("capacity-validation/review/" + f.prior);
+  assert.equal(audit.transportFailureReviewed, true);
+  assert.equal(audit.admissionWasAbsent, true);
+  for (const [k, v] of before) assert.deepEqual(f.data.get(k), v);
+  assert.equal(f.data.get("capacity/operation/" + f.prior), undefined);
+  assert.equal(audit.reviewedFailure.httpStatus, undefined);
+  await assert.rejects(
+    reviewFailedCapacityValidation(f.tx, f.env, f.next, f.now),
+  );
+});
+for (
+  const mode of [
+    "missing_review",
+    "invented_http",
+    "timestamp",
+    "admission",
+    "pending_admission",
+    "b2_failed",
+    "count",
+    "wrong_block",
+  ]
+) {
+  test(
+    "HTTP prior review rejects " + mode +
+      " without admitting or clearing a failure",
+    async () => {
+      const f = transportReviewFixture();
+      if (mode === "missing_review") {
+        delete f.env.CAPACITY_VALIDATION_TRANSPORT_FAILURE_REVIEW_JSON;
+      }
+      if (mode === "invented_http") f.review.httpStatus = 403;
+      if (mode === "timestamp") f.review.renewalFailedAt++;
+      if (mode === "admission") {
+        f.data.set("capacity/operation/" + f.prior, {
+          phase: "failed",
+        });
+      }
+      if (mode === "pending_admission") {
+        f.data.set(
+          "capacity/active-operation",
+          "other",
+        );
+      }
+      if (mode === "b2_failed") {
+        f.data.get(
+          "b2-capacity/operation/" + f.prior + "-b2",
+        ).phase = "failed";
+      }
+      if (mode === "count") {
+        f.data.set(
+          "capacity-validation/count/" + f.prior,
+          2,
+        );
+      }
+      if (mode === "wrong_block") {
+        f.data.get("capacity/blocked").operationId = "other";
+      }
+      if (mode !== "missing_review") {
+        f.env
+          .CAPACITY_VALIDATION_TRANSPORT_FAILURE_REVIEW_JSON = JSON.stringify(
+            f.review,
+          );
+      }
+      await assert.rejects(
+        reviewFailedCapacityValidation(f.tx, f.env, f.next, f.now),
+      );
+      assert.equal(f.data.has("capacity-validation/review/" + f.prior), false);
+    },
+  );
+}
 
 function reviewFixture() {
   const now = Date.parse("2026-12-04T00:30:00Z");
@@ -42,6 +279,98 @@ function reviewFixture() {
       put: (k, v) => data.set(k, v),
     },
   };
+}
+
+function retentionFailureFixture() {
+  const f = reviewFixture(),
+    code = "capacity_environment_retention_exceeds_guard";
+  f.data.set("automatic-renewal/operation/" + f.prior, {
+    phase: "failed",
+    code,
+    at: f.now - 60000,
+  });
+  f.data.set("capacity/operation/" + f.prior, {
+    phase: "failed",
+    code,
+    admit: true,
+    completedAtUTC: new Date(f.now - 61000).toISOString(),
+  });
+  f.data.set("capacity/blocked", {
+    operationId: f.prior,
+    code,
+    at: f.now - 59000,
+  });
+  f.review = {
+    version: 1,
+    priorOperationId: f.prior,
+    nextOperationId: f.next,
+    code,
+    renewalFailedAt: f.now - 60000,
+    admissionCompletedAtUTC: new Date(f.now - 61000).toISOString(),
+    blockAt: f.now - 59000,
+    evidenceCommit: "a".repeat(40),
+  };
+  f.env.CAPACITY_VALIDATION_RETENTION_REVIEW_JSON = JSON.stringify(f.review);
+  return f;
+}
+test("retention failure requires exact independently bound timestamps and records review without changing the failed state or budget", async () => {
+  const f = retentionFailureFixture(), before = structuredClone([...f.data]);
+  await reviewFailedCapacityValidation(f.tx, f.env, f.next, f.now);
+  for (const [k, v] of before) assert.deepEqual(f.data.get(k), v);
+  const audit = f.data.get("capacity-validation/review/" + f.prior);
+  assert.equal(audit.retentionFailureReviewed, true);
+  assert.equal(audit.evidenceCommit, f.review.evidenceCommit);
+  assert.deepEqual(audit.reviewedFailure, f.review);
+  await assert.rejects(
+    reviewFailedCapacityValidation(f.tx, f.env, f.next, f.now),
+  );
+});
+for (
+  const [name, edit] of [
+    [
+      "no approval",
+      (f) => delete f.env.CAPACITY_VALIDATION_RETENTION_REVIEW_JSON,
+    ],
+    [
+      "other prior",
+      (f) => f.review.priorOperationId = "capacity-auto-1234567890123",
+    ],
+    ["other next", (f) => f.review.nextOperationId = f.prior],
+    ["other code", (f) => f.review.code = "any_error"],
+    ["failure timestamp drift", (f) => f.review.renewalFailedAt++],
+    ["block timestamp drift", (f) => f.review.blockAt++],
+    [
+      "admission timestamp drift",
+      (f) => f.review.admissionCompletedAtUTC = new Date(f.now).toISOString(),
+    ],
+    ["missing evidence", (f) => delete f.review.evidenceCommit],
+    ["extra scope", (f) => f.review.clearAllFailures = true],
+    [
+      "legacy unbound block",
+      (f) => delete f.data.get("capacity/blocked").operationId,
+    ],
+    ["capture active", (f) => f.env.CAPTURE_ENABLED = "true"],
+    [
+      "expired window",
+      (f) =>
+        f.env.CAPACITY_VALIDATION_UNTIL_UTC = new Date(f.now).toISOString(),
+    ],
+  ]
+) {
+  test(`retention prior review rejects ${name} without mutating state`, async () => {
+    const f = retentionFailureFixture();
+    edit(f);
+    if (name !== "no approval") {
+      f.env.CAPACITY_VALIDATION_RETENTION_REVIEW_JSON = JSON.stringify(
+        f.review,
+      );
+    }
+    const before = structuredClone([...f.data]);
+    await assert.rejects(
+      reviewFailedCapacityValidation(f.tx, f.env, f.next, f.now),
+    );
+    assert.deepEqual([...f.data], before);
+  });
 }
 test("explicit prior failure review appends evidence without deleting failures, blocks or funds", async () => {
   const f = reviewFixture(), before = structuredClone([...f.data]);

@@ -36,9 +36,13 @@ const sum = (rows, field) => {
 function usage(account) {
   check(account?.accountTag === CAPACITY_ACCOUNT, "capacity_account_rejected");
   const r2 = sum(account.r2, "requests");
+  // Same account/window, independently aggregated without action dimensions.
+  // Missing groups alone never prove zero usage. Any difference between this
+  // total and the classified rows counts against BOTH read/list allowances.
+  const kvTotal = sum(account.kvTotal, "requests");
   const kv = account.kv;
   check(
-    Array.isArray(kv) && kv.length > 0 && kv.length < 128,
+    Array.isArray(kv) && kv.length < 128,
     "capacity_analytics_incomplete",
   );
   const operations = new Map();
@@ -53,17 +57,19 @@ function usage(account) {
     check(count(total), "capacity_analytics_overflow");
     operations.set(action, total);
   }
-  check(
-    operations.has("read") && operations.has("list"),
-    "capacity_kv_metric_missing",
-  );
+  const classified = [...operations.values()].reduce((total, value) => {
+    check(count(total + value), "capacity_analytics_overflow");
+    return total + value;
+  }, 0);
+  check(classified <= kvTotal, "capacity_kv_total_inconsistent");
+  const unattributed = kvTotal - classified;
   return {
     // All R2 operations count against BOTH classes: a conservative upper bound,
     // avoiding an unverified operation-to-billing-class classification.
     r2ClassA: r2,
     r2ClassB: r2,
-    kvReads: operations.get("read"),
-    kvLists: operations.get("list"),
+    kvReads: (operations.get("read") ?? 0) + unattributed,
+    kvLists: (operations.get("list") ?? 0) + unattributed,
     workerRequests: sum(account.workers, "requests"),
     workerCpuMs: Math.ceil(sum(account.workers, "cpuTimeUs") / 1000),
   };
@@ -75,6 +81,7 @@ const query =
     accountTag
     r2: r2OperationsAdaptiveGroups(limit: 128, filter: {datetime_geq: $since, datetime_leq: $until}) { sum { requests } }
     kv: kvOperationsAdaptiveGroups(limit: 128, filter: {date_geq: $start, date_leq: $end}) { dimensions { actionType } sum { requests } }
+    kvTotal: kvOperationsAdaptiveGroups(limit: 128, filter: {date_geq: $start, date_leq: $end}) { sum { requests } }
     workers: workersInvocationsAdaptive(limit: 128, filter: {datetime_geq: $since, datetime_leq: $until}) { sum { requests cpuTimeUs } }
   } }
 }`;
@@ -222,6 +229,7 @@ export async function collectCloudflareCapacity(token, {
     billingMetricsParsed: false,
     accountWide: true,
     r2ConservativeBothClasses: true,
+    kvReconciledAccountTotal: true,
     invoiceExact: false,
     allProviderCapacityReady: false,
   };

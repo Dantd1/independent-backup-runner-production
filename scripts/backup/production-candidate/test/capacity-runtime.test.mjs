@@ -3,12 +3,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createCapacityRuntime } from "../capacity-runtime.mjs";
+import { createAutomaticCapacityRenewal } from "../automatic-capacity-renewal.mjs";
 import {
   bindAutomaticClaim,
   createAutomaticDispatch,
   readAutomaticInput,
 } from "../automatic-dispatch.mjs";
 import { fixture } from "../fixture.mjs";
+import { retentionFixture } from "./retention-fixture.mjs";
+import {
+  requireRetentionFits,
+  reviewRetentionProjection,
+} from "../retention-review.mjs";
 function setup(options = {}) {
   const at = Date.parse("2026-11-29T12:00:00Z"), data = new Map();
   let tail = Promise.resolve(), calls = 0;
@@ -108,6 +114,151 @@ function setup(options = {}) {
     calls: () => calls,
   };
 }
+
+test("actual KV collection refusal creates a failed admission, preserves its reservation and has no source-phase diagnostic", async () => {
+  const f = setup({
+    collect: async () => {
+      throw Object.assign(Error("synthetic KV refusal"), {
+        safeCode: "capacity_kv_metric_missing",
+      });
+    },
+  });
+  Object.assign(f.env, {
+    CAPACITY_FEED_ENABLED: "true",
+    CAPTURE_ENABLED: "true",
+    AUTOMATIC_DISPATCH_ENABLED: "true",
+    AUTOMATIC_CAPACITY_RENEWAL_ENABLED: "true",
+  });
+  const sources = Object.fromEntries(
+    ["b2", "supabase", "cloudflare", "github"].map(
+      (name) => [name, {
+        supported: true,
+        collect: async () => ({
+          verified: true,
+          allParticipantsIncluded: true,
+          observedAt: new Date(f.at).toISOString(),
+        }),
+      }],
+    ),
+  );
+  const beforeBudget = structuredClone(
+    f.data.get("monthly-backup-budget/2026-11"),
+  );
+  const renewal = createAutomaticCapacityRenewal(f.storage, f.env, {
+    automatic: { inspectForRenewal: async () => ({ execute: true }) },
+    sources,
+    now: () => f.at,
+    admit: ({ operationId }) => f.runtime.admit({ ...f.input, operationId }),
+  });
+  const r = await renewal.renew(), id = f.data.get("automatic-renewal/active");
+  assert.equal(r.code, "capacity_kv_metric_missing");
+  assert.equal(r.sourceDiagnostic, undefined);
+  const admission = f.data.get("capacity/operation/" + id);
+  assert.equal(admission.phase, "failed");
+  assert.equal(admission.admit, true);
+  assert.equal(admission.code, r.code);
+  assert.equal(admission.completedAtUTC, new Date(f.at).toISOString());
+  assert.equal(f.data.get("capacity/active-operation"), undefined);
+  assert.equal(f.data.get("capacity/last-admission"), undefined);
+  assert.equal(f.data.get("automatic/capacity"), undefined);
+  assert.equal(
+    f.data.get("automatic-renewal/operation/" + id).sourceDiagnostic,
+    undefined,
+  );
+  assert(
+    f.data.get("monthly-backup-budget/2026-11").reservedMicroUSD >
+      beforeBudget.reservedMicroUSD,
+  );
+});
+
+test("paused status reads historical native cache without provider IO, writes or redating", async () => {
+  const f = setup(), r = retentionFixture(f.at - 86400000);
+  f.env.AUTOMATIC_CAPACITY_RENEWAL_ENABLED = "false";
+  f.data.set("b2-capacity/latest", {
+    ...r.inventory,
+    secret: "must_not_appear",
+  });
+  const p = JSON.parse(f.env.CAPACITY_POLICY_JSON);
+  p.profile = r.profile;
+  f.env.CAPACITY_POLICY_JSON = JSON.stringify(p);
+  const before = structuredClone([...f.data]);
+  const status = await f.runtime.status({ includeRetentionInventory: true });
+  assert.equal(status.retentionInventoryReview.available, true);
+  assert.equal(
+    status.retentionInventoryReview.snapshot.observationCurrent,
+    false,
+  );
+  assert.equal(
+    status.retentionInventoryReview.snapshot.observedAt,
+    r.inventory.observedAt,
+  );
+  assert.equal(status.retentionInventoryReview.capacityAdmitted, false);
+  assert.equal(status.capacityCurrent, false);
+  assert.equal(f.calls(), 0);
+  assert.deepEqual([...f.data], before);
+  assert(
+    !JSON.stringify(status.retentionInventoryReview).includes(
+      "must_not_appear",
+    ),
+  );
+});
+for (
+  const flag of [
+    "CAPTURE_ENABLED",
+    "AUTOMATIC_DISPATCH_ENABLED",
+    "AUTOMATIC_CAPACITY_RENEWAL_ENABLED",
+  ]
+) {
+  test(`retention cache diagnostics reject active ${flag}`, async () => {
+    const f = setup();
+    f.env[flag] = "true";
+    await assert.rejects(
+      f.runtime.status({ includeRetentionInventory: true }),
+      /retention_diagnostic_requires_paused_capture/,
+    );
+    assert.equal(f.calls(), 0);
+  });
+}
+test("new status does not invent cache or require a valid candidate policy to expose safe historical bytes", async () => {
+  const f = setup();
+  f.env.AUTOMATIC_CAPACITY_RENEWAL_ENABLED = "false";
+  assert.equal(
+    (await f.runtime.status({ includeRetentionInventory: true }))
+      .retentionInventoryReview.available,
+    false,
+  );
+  f.data.set("b2-capacity/latest", retentionFixture(f.at).inventory);
+  const r = (await f.runtime.status({ includeRetentionInventory: true }))
+    .retentionInventoryReview;
+  assert.equal(r.snapshot.totalStoredBytes, 3750000000);
+  assert(r.projectionUnavailableCode);
+  assert.equal(r.projection, undefined);
+});
+test("failed admission preserves a trusted numerical summary and does not publish a new capacity", async () => {
+  const r = retentionFixture(Date.parse("2026-11-29T12:00:00Z"));
+  r.profile.accountPartitions.buckets.forEach((b) =>
+    b.storageCapBytes = 4000000000
+  );
+  const f = setup({
+    consolidate: () =>
+      requireRetentionFits(
+        reviewRetentionProjection(
+          r.inventory,
+          r.profile,
+          Date.parse(r.inventory.observedAt),
+        ),
+      ),
+  });
+  f.env.CAPACITY_FEED_ENABLED = "true";
+  await assert.rejects(
+    f.runtime.admit(f.input),
+    /capacity_environment_retention_exceeds_guard/,
+  );
+  const op = f.data.get("capacity/operation/" + f.input.operationId);
+  assert.equal(op.retentionSummary.buckets[1].headroomBytes, -7296256);
+  assert.equal(f.data.get("automatic/capacity"), undefined);
+  assert.equal(f.data.get("capacity/active-operation"), undefined);
+});
 
 function legacyReadFixture() {
   const f = setup(), prior = "capacity-auto-" + (f.at - 30 * 60000);

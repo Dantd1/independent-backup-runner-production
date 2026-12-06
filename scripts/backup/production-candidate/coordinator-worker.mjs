@@ -27,6 +27,10 @@ import {
   createAutomaticDispatch,
   readAutomaticInput,
 } from "./automatic-dispatch.mjs";
+import {
+  automaticFailureReviewStatus,
+  createAutomaticFailureReview,
+} from "./automatic-failure-review.mjs";
 
 export class BackupCoordinator extends DurableObject {
   constructor(ctx, env) {
@@ -45,6 +49,10 @@ export class BackupCoordinator extends DurableObject {
     this.automatic = createAutomaticDispatch(ctx.storage, {
       initialDatabaseCapturedAt: env.INITIAL_DATABASE_CAPTURED_AT,
     });
+    this.automaticFailureReview = createAutomaticFailureReview(
+      ctx.storage,
+      env,
+    );
     this.b2Capacity = createB2CapacityRuntime(ctx.storage, env);
     this.capacity = createCapacityRuntime(ctx.storage, env, {
       financialPolicy,
@@ -115,8 +123,14 @@ export class BackupCoordinator extends DurableObject {
   automaticInput(input) {
     return readAutomaticInput(this.ctx.storage, input);
   }
-  capacityStatus(input) {
-    return this.capacity.status(input);
+  async capacityStatus(input) {
+    return {
+      ...await this.capacity.status(input),
+      automaticFailureReview: automaticFailureReviewStatus(this.env),
+    };
+  }
+  reviewAutomaticFailure(input) {
+    return this.automaticFailureReview.execute(input);
   }
   b2CapacityStatus(input) {
     return this.b2Capacity.status(input);
@@ -268,6 +282,10 @@ export class BackupCoordinator extends DurableObject {
 }
 
 const routes = {
+  "/consumer/recovery/automatic/reconcile-failure": [
+    "recovery",
+    "reviewAutomaticFailure",
+  ],
   "/consumer/recovery/capacity/validate-renewal": [
     "recovery",
     "validateCapacityRenewal",
@@ -438,6 +456,10 @@ export default {
       ) {
         return reply(503, { status: "monthly_reconciliation_disabled" });
       }
+      if (
+        method === "reviewAutomaticFailure" && input?.action !== "status" &&
+        env.AUTOMATIC_FAILURE_REVIEW_ENABLED !== "true"
+      ) return reply(503, { status: "automatic_review_disabled" });
       if (method === "commissionMonitor") {
         if (
           env.MONITOR_COMMISSIONING_ENABLED !== "true" ||
@@ -459,7 +481,13 @@ export default {
         // Capacity control methods accept only their narrow operation schema.
         // The recovery identity was authenticated and checked above; these
         // methods use installation bindings rather than request identities.
-        if (!["capacityStatus", "validateCapacityRenewal"].includes(method)) {
+        if (
+          ![
+            "capacityStatus",
+            "validateCapacityRenewal",
+            "reviewAutomaticFailure",
+          ].includes(method)
+        ) {
           input.participant = role;
           input.accountReference = env.BILLING_ACCOUNT_REFERENCE;
         } else {

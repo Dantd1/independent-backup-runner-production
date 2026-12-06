@@ -203,6 +203,17 @@ function fixture() {
       otherMicroUSDPerAttempt: 17000,
       controlReserveMicroUSD: 200000,
       futureRetentionBytes: 2 * 62 * 16 * 1048576,
+      accountPartitions: {
+        version: 1,
+        otherStorageReservedBytes: 1000000000,
+        buckets: [
+          { name: "xfinder-backup-production", storageCapBytes: 4000000000 },
+          {
+            name: "xfinder-backup-staging-20261120",
+            storageCapBytes: 4000000000,
+          },
+        ],
+      },
       environmentGrowthBytes: Object.fromEntries(
         names.map((n) => [n, 62 * 16 * 1048576]),
       ),
