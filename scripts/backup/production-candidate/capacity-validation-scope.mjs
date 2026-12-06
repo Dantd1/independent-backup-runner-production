@@ -1,4 +1,5 @@
 import { requireSafe as check } from "./http.mjs";
+import { reviewAutomaticCapacityFailure } from "./automatic-capacity-failure-review.mjs";
 
 // A short-lived deployment scope, never a request-selected capture bypass.
 export function capacityValidationActive(env, at = Date.now()) {
@@ -155,6 +156,15 @@ function reviewedLegacyBlock(env, priorId, block, at) {
 // before the caller replaces only the active pointer with the new operation.
 export async function reviewFailedCapacityValidation(tx, env, nextId, at) {
   const priorId = env.CAPACITY_VALIDATION_RECONCILE_FAILED_ID;
+  if (env.CAPACITY_VALIDATION_AUTOMATIC_FAILURE_REVIEW_JSON) {
+    check(
+      capacityValidationActive(env, at) &&
+        nextId === env.CAPACITY_VALIDATION_ID,
+      "capacity_validation_prior_review_required",
+    );
+    await reviewAutomaticCapacityFailure(tx, env, nextId, at);
+    return;
+  }
   const match = /^capacity-auto-([0-9]{13})$/.exec(priorId ?? "");
   check(
     capacityValidationActive(env, at) &&
