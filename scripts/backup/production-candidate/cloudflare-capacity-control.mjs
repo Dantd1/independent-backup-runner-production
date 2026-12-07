@@ -195,7 +195,7 @@ export async function collectCloudflareCapacity(token, {
       typeof billing.result === "object",
     "capacity_billing_schema_rejected",
   );
-  const measured = {};
+  const snapshots = {};
   for (const [window, since] of Object.entries(windows)) {
     const data = await request("analytics_" + window, "/graphql", {
       query,
@@ -212,8 +212,34 @@ export async function collectCloudflareCapacity(token, {
       Array.isArray(accounts) && accounts.length === 1,
       "capacity_analytics_account_missing",
     );
-    measured[window] = usage(accounts[0]);
+    const account = accounts[0];
+    const sparse = ["r2", "workers"].some(name =>
+      Array.isArray(account?.[name]) && account[name].length === 0
+    ) || (Array.isArray(account?.kvTotal) && account.kvTotal.length === 0 &&
+      Array.isArray(account.kv) && account.kv.length === 0);
+    if (window !== "day" || !sparse) usage(account);
+    else check(account.accountTag === CAPACITY_ACCOUNT, "capacity_account_rejected");
+    snapshots[window] = account;
   }
+  const measured = {month: usage(snapshots.month)};
+  const day = {...snapshots.day};
+  const dailyUpperBoundFromMonth = [];
+  for (const dataset of ["r2", "workers"]) {
+    if (Array.isArray(day[dataset]) && day[dataset].length === 0) {
+      day[dataset] = snapshots.month[dataset];
+      dailyUpperBoundFromMonth.push(dataset);
+    }
+  }
+  if (Array.isArray(day.kvTotal) && day.kvTotal.length === 0 &&
+    Array.isArray(day.kv) && day.kv.length === 0) {
+    day.kv = snapshots.month.kv;
+    day.kvTotal = snapshots.month.kvTotal;
+    dailyUpperBoundFromMonth.push("kv");
+  }
+  // Same account and upper timestamp, with a month window containing the day.
+  // Charge the complete wider observation when today's groups are unavailable.
+  // Missing/malformed/saturated month data still rejects the whole collection.
+  measured.day = usage(day);
   return {
     version: 1,
     status: "cloudflare_account_usage_collected",
@@ -223,6 +249,7 @@ export async function collectCloudflareCapacity(token, {
     observedAt: until,
     windows,
     usage: measured,
+    dailyUpperBoundFromMonth,
     requests,
     responseBytes,
     billingAccessVerified: true,

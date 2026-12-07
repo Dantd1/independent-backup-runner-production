@@ -89,6 +89,73 @@ function base() {
     quota: fixture(at).quota,
   };
 }
+
+function sparseDay(datasets) {
+  const f = collector();
+  return {
+    calls: f.calls,
+    async fetcher(url, init) {
+      const response = await f.fetcher(url, init);
+      if (!url.endsWith("/graphql")) return response;
+      const data = await response.json();
+      const since = JSON.parse(init.body).variables.since;
+      if (since === "2026-11-29T00:00:00.000Z") {
+        const a = data.data.viewer.accounts[0];
+        for (const key of datasets) a[key] = [];
+      }
+      return Response.json(data);
+    },
+  };
+}
+
+test("sparse UTC day uses the observed month as an upper bound in the same four reads", async () => {
+  const f = sparseDay(["r2", "kv", "kvTotal", "workers"]);
+  const result = await collectCloudflareCapacity(token, {issuerId, now: () => at, ...f});
+  assert.equal(f.calls.length, 4);
+  assert.deepEqual(result.dailyUpperBoundFromMonth, ["r2", "workers", "kv"]);
+  assert.deepEqual(result.usage.day, result.usage.month);
+  assert(result.usage.day.r2ClassA > 0);
+  assert(result.usage.day.kvReads > 0);
+  assert(result.usage.day.workerRequests > 0);
+  assert(!JSON.stringify(result).includes(token));
+});
+
+test("a missing daily KV total with classified activity remains inconsistent", async () => {
+  const f = sparseDay(["kvTotal"]);
+  await assert.rejects(collectCloudflareCapacity(token, {issuerId, now: () => at, ...f}),
+    /capacity_analytics_incomplete/);
+});
+
+test("daily fallback still applies configured daily capacity limits", async () => {
+  const f = sparseDay(["r2", "kv", "kvTotal", "workers"]);
+  const result = await collectCloudflareCapacity(token, {issuerId, now: () => at, ...f});
+  const p = policy();
+  p.metrics.kvReads = {...p.metrics.kvReads, window:"day", since:result.windows.day, limit:1};
+  assert.throws(() => integrateCloudflareCapacity(base(), result, p, at),
+    /automatic_capacity_headroom_rejected/);
+});
+
+test("UTC midnight with an empty daily series preserves the monthly upper bound", async () => {
+  const midnight = Date.parse("2026-12-07T00:07:38.509Z");
+  const f = collector(data => {
+    if (data.result?.expires_on) data.result.expires_on = "2027-01-01T00:00:00Z";
+  });
+  const result = await collectCloudflareCapacity(token, {
+    issuerId, now: () => midnight,
+    fetcher: async (url, init) => {
+      const response = await f.fetcher(url, init);
+      if (!url.endsWith("/graphql")) return response;
+      const data = await response.json();
+      if (JSON.parse(init.body).variables.since === "2026-12-07T00:00:00.000Z") {
+        Object.assign(data.data.viewer.accounts[0], {r2: [], kv: [], kvTotal: [], workers: []});
+      }
+      return Response.json(data);
+    },
+  });
+  assert.equal(result.observedAt, new Date(midnight).toISOString());
+  assert.deepEqual(result.usage.day, result.usage.month);
+  assert.equal(result.requests, 4);
+});
 test("fixed four reads collect account-wide windows; R2 upper bound and CPU round up", async () => {
   const f = collector();
   const result = await collectCloudflareCapacity(token, {
@@ -412,7 +479,7 @@ for (
         collectCloudflareCapacity(token, { issuerId, now: () => at, ...f }),
         (e) => !String(e).includes(token),
       );
-      assert.equal(f.calls.length, 3);
+      assert.equal(f.calls.length, name === "empty dataset" ? 4 : 3);
     },
   );
 }

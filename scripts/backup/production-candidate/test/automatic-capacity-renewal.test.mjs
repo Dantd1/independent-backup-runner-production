@@ -228,13 +228,13 @@ function setup() {
   };
 }
 
-for (const incident of ["github", "cloudflare"]) {
+for (const incident of ["github", "cloudflare", "analytics"]) {
   test(
     "audit of a " + incident +
       " cron failure and one paused renewal are atomic; no capture or old funds reset",
     async () => {
-      const f = setup(), metadata = incident === "cloudflare";
-      const failed = metadata
+      const f = setup(), metadata = incident !== "github", analytics = incident === "analytics";
+      const failed = analytics ? Date.parse("2026-12-07T00:07:38.509Z") : metadata
         ? Date.parse("2026-12-06T19:53:01.928Z")
         : f.now() - 30 * 60000;
       if (metadata) {
@@ -262,26 +262,31 @@ for (const incident of ["github", "cloudflare"]) {
       validationEnv(f.env, at, next);
       f.env.GITHUB_CAPACITY_AUTH_MODE = "existing-dispatch-token-v1";
       f.env.CAPACITY_VALIDATION_RECONCILE_FAILED_ID = prior;
-      const code = metadata
+      const code = analytics ? "capacity_analytics_incomplete" : metadata
         ? "r2_resource_metadata_collection_failed"
         : "http_response_rejected";
       const sourceDiagnostic = {
-        source: incident,
+        source: analytics ? null : incident,
         httpStatus: metadata ? null : 403,
       };
-      const old = { phase: "failed", code, at: failed, sourceDiagnostic };
+      const old = { phase: "failed", code, at: failed, ...(analytics ? {} : {sourceDiagnostic}) };
       f.data.set("automatic-renewal/active", prior);
       f.data.set("automatic-renewal/operation/" + prior, old);
       f.data.set("capacity/blocked", {
         operationId: prior,
         code,
         at: failed,
-        sourceDiagnostic,
+        ...(analytics ? {} : {sourceDiagnostic}),
       });
       f.data.set("b2-capacity/operation/" + prior + "-b2", {
         phase: "complete",
-        completedAtUTC: new Date(failed).toISOString(),
+        completedAtUTC: analytics ? "2026-12-07T00:07:33.285Z" : new Date(failed).toISOString(),
       });
+      const oldAdmission = analytics ? {
+        phase: "failed", code, admit: true,
+        completedAtUTC: new Date(failed).toISOString(),
+      } : undefined;
+      if (analytics) f.data.set("capacity/operation/" + prior, oldAdmission);
       f.env.CAPACITY_VALIDATION_AUTOMATIC_FAILURE_REVIEW_JSON = JSON.stringify({
         version: 1,
         priorOperationId: prior,
@@ -330,6 +335,13 @@ for (const incident of ["github", "cloudflare"]) {
         true,
       );
       assert.deepEqual(f.data.get("automatic-renewal/operation/" + prior), old);
+      if (analytics) {
+        assert.deepEqual(f.data.get("capacity/operation/" + prior), oldAdmission);
+        const audit = f.data.get("capacity-validation/review/" + prior);
+        assert.equal(audit.admissionWasAbsent, false);
+        assert.equal(audit.failedAdmissionPreserved, true);
+        assert.deepEqual(audit.reviewedAdmission, oldAdmission);
+      }
       assert.deepEqual(f.data.get("monthly-backup-budget/" + month), budget);
       if (metadata) {
         assert.equal(
