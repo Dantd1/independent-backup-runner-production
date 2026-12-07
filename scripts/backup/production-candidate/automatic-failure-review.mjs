@@ -1,5 +1,6 @@
 import { requireSafe as check } from "./http.mjs";
 import { limitedBody } from "./limited-body.mjs";
+import { nativeProfileFailureEvidence } from "./native-profile-failure-evidence.mjs";
 
 const uuid = (s) =>
   /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(s ?? "");
@@ -44,9 +45,11 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
   } catch {
     check(false, "automatic_review_scope_required");
   }
+  const native = scope?.reason === "production_native_capability_drift";
+  const acceptedFields = native ? [...fields, "configurationFix"] : fields;
   check(
-    scope && Object.keys(scope).length === fields.length &&
-      Object.keys(scope).every((k) => fields.includes(k)) &&
+    scope && Object.keys(scope).length === acceptedFields.length &&
+      Object.keys(scope).every((k) => acceptedFields.includes(k)) &&
       scope.version === 1 &&
       uuid(scope.reviewId) && uuid(scope.dispatchId) &&
       /^\d{1,20}$/.test(scope.runId) && /^\d{1,20}$/.test(scope.jobId) &&
@@ -58,7 +61,7 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
       /^[a-z]{20}$/.test(scope.projectRef) &&
       sha(scope.failedHead) && sha(scope.fixedHead) &&
       scope.failedHead !== scope.fixedHead && sha(scope.evidenceCommit) &&
-      scope.reason === "account_partition_policy_required",
+      (scope.reason === "account_partition_policy_required" || native),
     "automatic_review_scope_rejected",
   );
   const from = Date.parse(scope.fromUTC), until = Date.parse(scope.untilUTC);
@@ -68,6 +71,7 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
       until - from > 0 && until - from <= 25 * 60000,
     "automatic_review_window_expired",
   );
+  if (native) nativeProfileFailureEvidence(scope);
   check(
     [
       "CAPTURE_ENABLED",
@@ -105,6 +109,13 @@ function receipt(audit) {
     successHealthUnchanged: true,
     monthlyCounterUnchanged: true,
     captureTriggered: false,
+    ...(audit.configurationFix
+      ? {
+        nativeConfigurationReductionReviewed: true,
+        configurationUpdatedAtUTC: audit.configurationFix.updatedAtUTC,
+        secretContentsReadBack: false,
+      }
+      : {}),
   };
 }
 
@@ -160,6 +171,13 @@ export function createAutomaticFailureReview(
         Date.parse(run.updated_at) <= now(),
       "automatic_review_failed_run_unconfirmed",
     );
+    if (scope.reason === "production_native_capability_drift") {
+      check(
+        Date.parse(run.updated_at) <=
+          Date.parse(scope.configurationFix.updatedAtUTC),
+        "automatic_review_configuration_predates_failure",
+      );
+    }
     const jobs = await get(
       "actions/runs/" + scope.runId + "/jobs?filter=latest&per_page=5",
     );
@@ -253,7 +271,10 @@ export function createAutomaticFailureReview(
           check(
             prior.phase === "reviewed" &&
               prior.dispatchId === scope.dispatchId &&
-              prior.operationId === scope.operationId,
+              prior.operationId === scope.operationId &&
+              prior.reason === scope.reason &&
+              prior.evidenceCommit === scope.evidenceCommit &&
+              same(prior.configurationFix, scope.configurationFix),
             "automatic_review_already_rolled_back",
           );
           return {
@@ -305,6 +326,7 @@ export function createAutomaticFailureReview(
               prior.dispatchId === scope.dispatchId && !pending &&
               prior.evidenceCommit === scope.evidenceCommit &&
               prior.provider.fixedHead === scope.fixedHead &&
+              same(prior.configurationFix, scope.configurationFix) &&
               count === prior.counter && same(health, prior.successHealth),
             "automatic_review_rollback_conflict",
           );
@@ -352,6 +374,9 @@ export function createAutomaticFailureReview(
           reason: scope.reason,
           evidenceCommit: scope.evidenceCommit,
           provider,
+          ...(scope.configurationFix
+            ? { configurationFix: structuredClone(scope.configurationFix) }
+            : {}),
           pending,
           counter: count,
           countKey,

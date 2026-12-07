@@ -9,7 +9,7 @@ import {
 } from "../automatic-failure-review.mjs";
 import { createAutomaticDispatch } from "../automatic-dispatch.mjs";
 
-function setup() {
+function setup({ native = false } = {}) {
   let at = Date.parse("2026-12-04T21:00:00Z");
   const scope = {
     version: 1,
@@ -24,10 +24,27 @@ function setup() {
     failedHead: "a".repeat(40),
     fixedHead: "b".repeat(40),
     evidenceCommit: "c".repeat(40),
-    reason: "account_partition_policy_required",
+    reason: native
+      ? "production_native_capability_drift"
+      : "account_partition_policy_required",
     fromUTC: new Date(at - 1000).toISOString(),
     untilUTC: new Date(at + 20 * 60000).toISOString(),
   };
+  if (native) {
+    scope.evidenceCommit = scope.fixedHead;
+    scope.configurationFix = {
+      format: "native-profile-reduction-v1",
+      secretName: "PRODUCTION_BACKUP_INPUT",
+      environment: "backup-production",
+      updatedAtUTC: new Date(at - 30000).toISOString(),
+      beforeCount: 14,
+      afterCount: 12,
+      removedDefiners: [
+        "public.get_rum_dashboard_stats()",
+        "public.td_sync_reports_after_establishment_moderation()",
+      ],
+    };
+  }
   const env = {
     AUTOMATIC_FAILURE_REVIEW_ENABLED: "true",
     AUTOMATIC_FAILURE_REVIEW_JSON: JSON.stringify(scope),
@@ -415,4 +432,111 @@ test("scope cannot select another account, reason or an unbounded maintenance wi
     f.env.AUTOMATIC_FAILURE_REVIEW_JSON = JSON.stringify(f.scope);
     assert.throws(() => automaticFailureReviewScope(f.env, f.now()));
   }
+});
+
+test("native configuration review unlatches only the exact failed intent and remains reversible", async () => {
+  const f = setup({ native: true }),
+    before = new Map(structuredClone([...f.data]));
+  assert.equal(
+    (await createAutomaticDispatch(f.storage, { now: f.now })
+      .inspectForRenewal()).status,
+    "automatic_dispatch_requires_reconciliation",
+  );
+  const r = await f.review.execute(input(f));
+  assert.equal(r.nativeConfigurationReductionReviewed, true);
+  assert.equal(r.secretContentsReadBack, false);
+  assert.equal(r.captureTriggered, false);
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.data.has("automatic/pending"), false);
+  preserved(f, before);
+  assert.equal(
+    (await createAutomaticDispatch(f.storage, { now: f.now })
+      .inspectForRenewal()).status,
+    "automatic_capacity_renewal_due",
+  );
+  await f.review.execute(input(f, "rollback"));
+  assert.deepEqual(
+    f.data.get("automatic/pending"),
+    before.get("automatic/pending"),
+  );
+  assert.deepEqual(
+    f.data.get("monthly-backup-budget/2026-12"),
+    before.get("monthly-backup-budget/2026-12"),
+  );
+});
+for (
+  const [name, edit] of [
+    ["count expansion", (f) => f.scope.configurationFix.afterCount = 15],
+    [
+      "other removed function",
+      (f) =>
+        f.scope.configurationFix.removedDefiners[0] = "public.unreviewed()",
+    ],
+    [
+      "wrong secret",
+      (f) => f.scope.configurationFix.secretName = "OTHER_SECRET",
+    ],
+    [
+      "staging input",
+      (f) => f.scope.configurationFix.environment = "backup-staging",
+    ],
+    ["missing proof", (f) => delete f.scope.configurationFix],
+    [
+      "proof before failure",
+      (f) =>
+        f.scope.configurationFix.updatedAtUTC = new Date(f.now() - 90000)
+          .toISOString(),
+    ],
+    [
+      "future proof",
+      (f) =>
+        f.scope.configurationFix.updatedAtUTC = new Date(f.now() + 1000)
+          .toISOString(),
+    ],
+    [
+      "mismatched evidence commit",
+      (f) => f.scope.evidenceCommit = "c".repeat(40),
+    ],
+    ["unknown proof field", (f) => f.scope.configurationFix.extra = true],
+    [
+      "wrong durable failure",
+      (f) =>
+        f.data.get("operation/" + f.scope.operationId).reason =
+          "account_partition_policy_required",
+    ],
+    [
+      "source requests",
+      (f) => f.data.get("active-operation").sourceRequests = 1,
+    ],
+  ]
+) {
+  test("native review rejects " + name + " without mutation", async () => {
+    const f = setup({ native: true });
+    edit(f);
+    f.env.AUTOMATIC_FAILURE_REVIEW_JSON = JSON.stringify(f.scope);
+    const before = new Map(structuredClone([...f.data]));
+    await assert.rejects(f.review.execute(input(f)));
+    assert.deepEqual(f.data, before);
+  });
+}
+test("native rollback refuses a changed configuration proof", async () => {
+  const f = setup({ native: true });
+  await f.review.execute(input(f));
+  f.scope.configurationFix.updatedAtUTC = new Date(f.now() - 20000)
+    .toISOString();
+  f.env.AUTOMATIC_FAILURE_REVIEW_JSON = JSON.stringify(f.scope);
+  const before = new Map(structuredClone([...f.data]));
+  await assert.rejects(f.review.execute(input(f, "rollback")));
+  assert.deepEqual(f.data, before);
+});
+
+test("native replay cannot relabel an old review with changed configuration evidence", async () => {
+  const f = setup({ native: true });
+  await f.review.execute(input(f));
+  f.scope.configurationFix.updatedAtUTC = new Date(f.now() - 20000)
+    .toISOString();
+  f.env.AUTOMATIC_FAILURE_REVIEW_JSON = JSON.stringify(f.scope);
+  const before = new Map(structuredClone([...f.data]));
+  await assert.rejects(f.review.execute(input(f)));
+  assert.deepEqual(f.data, before);
 });
