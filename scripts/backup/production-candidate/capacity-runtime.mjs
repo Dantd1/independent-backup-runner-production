@@ -1,4 +1,5 @@
 import { requireSafe as check } from "./http.mjs";
+import { readCapacityRefusalDiagnostic } from "./capacity-refusal-diagnostic.mjs";
 import {
   CAPACITY_METRICS,
   collectCloudflareCapacity,
@@ -268,13 +269,16 @@ export function createCapacityRuntime(storage, env, {
             "includeCapacity",
             "includeLegacyValidation",
             "includeRetentionInventory",
+            "includeRefusal",
           ]
             .includes(k)
         ) &&
           (input.includeCapacity === undefined ||
             typeof input.includeCapacity === "boolean") &&
           (input.includeRetentionInventory === undefined ||
-            typeof input.includeRetentionInventory === "boolean"),
+            typeof input.includeRetentionInventory === "boolean") &&
+          (input.includeRefusal === undefined ||
+            typeof input.includeRefusal === "boolean"),
         "capacity_status_scope_rejected",
       );
       check(
@@ -332,10 +336,16 @@ export function createCapacityRuntime(storage, env, {
       }
       const record = await storage.get("automatic/capacity");
       let current = false;
+      let validationCode = null;
       try {
         validateAutomaticCapacity(record, now());
         current = !await storage.get("capacity/blocked");
-      } catch { /* Report absence/staleness without renewing it. */ }
+      } catch (e) {
+        validationCode = e.safeCode ?? "capacity_validation_unavailable";
+      }
+      const refusalDiagnostic = input.includeRefusal === true
+        ? await readCapacityRefusalDiagnostic(storage, validationCode, now())
+        : undefined;
       const admissionMode = env.CAPACITY_ADMISSION_MODE ?? "provider-panels-v1";
       let financialInventoryReview;
       if (admissionMode === "financial-inventory-v1") {
@@ -375,6 +385,7 @@ export function createCapacityRuntime(storage, env, {
         readerExpiresAt: env.CAPACITY_READER_EXPIRES_AT,
         policyConfigured: !!env.CAPACITY_POLICY_JSON,
         capacityCurrent: current,
+        ...(refusalDiagnostic ? { refusalDiagnostic } : {}),
         ...(input.includeCapacity === true && current
           ? { capacity: record }
           : {}),
