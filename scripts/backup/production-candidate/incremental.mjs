@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { Buffer } from "node:buffer";
 import { capacityDecision, preflightCandidate } from "./policy.mjs";
 import { requireSafe as check } from "./http.mjs";
 import { withDatabaseSnapshot } from "./database.mjs";
@@ -65,20 +66,28 @@ export async function captureIncrementalArchive(
     }, (bytes, metadata) => {
       databaseTables = metadata.counts?.length;
       database = Buffer.from(bytes);
-      if (metadata.dumpProfile === "restricted-v1") {
+      const separateLegacyContext =
+        metadata.format === "xfinder-postgres-context-v1" &&
+        metadata.dumpProfile === undefined;
+      if (metadata.dumpProfile === "restricted-v1" || separateLegacyContext) {
         databaseContext = Buffer.from(JSON.stringify(metadata));
         check(
           databaseContext.length <= 16 * 1024 * 1024 &&
             bytes.length + databaseContext.length + sourceLimits.maxBytes <=
               q.captureReadBytes,
-          "restricted_database_context_budget_rejected",
+          separateLegacyContext
+            ? "database_context_budget_rejected"
+            : "restricted_database_context_budget_rejected",
         );
+        const contextStorage = separateLegacyContext
+          ? { contextStorage: "separate-v1" }
+          : { dumpProfile: "restricted-v1" };
         contextDescriptor = {
           id: "database-context",
           metadata: {
             kind: "configuration",
             purpose: "database-context",
-            dumpProfile: "restricted-v1",
+            ...contextStorage,
           },
           size: databaseContext.length,
           contentDigest: createHash("sha256").update(databaseContext).digest(
@@ -88,7 +97,7 @@ export async function captureIncrementalArchive(
         metadata = {
           kind: "database",
           capturedAt: metadata.capturedAt,
-          dumpProfile: "restricted-v1",
+          ...contextStorage,
         };
       }
       dbDescriptor = {

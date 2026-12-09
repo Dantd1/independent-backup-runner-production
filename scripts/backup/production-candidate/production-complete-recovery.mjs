@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { productionContract, validateBindings } from "./policy.mjs";
 import { requireSafe as check } from "./http.mjs";
 import { restoreCachedBatchSnapshot } from "./recovery-cache.mjs";
@@ -29,6 +30,8 @@ export async function restoreCachedCompleteProductionArchive(config, {
   const args = { cache, identities, manifestRef, maxCipherBytes, now };
   let dump,
     context,
+    separateContext,
+    contextStorage,
     dbMetadata,
     databases = 0,
     contexts = 0,
@@ -47,17 +50,31 @@ export async function restoreCachedCompleteProductionArchive(config, {
           );
           dump = Buffer.from(body);
           dbMetadata = structuredClone(meta);
-          if (meta.dumpProfile !== "restricted-v1") context = dbMetadata;
+          check(
+            meta.contextStorage === undefined ||
+              (meta.contextStorage === "separate-v1" &&
+                meta.dumpProfile === undefined),
+            "production_complete_context_storage_rejected",
+          );
+          if (
+            meta.dumpProfile !== "restricted-v1" &&
+            meta.contextStorage === undefined
+          ) context = dbMetadata;
         } else if (
           meta.kind === "configuration" && meta.purpose === "database-context"
         ) {
           check(
-            ++contexts === 1 && meta.dumpProfile === "restricted-v1" &&
+            ++contexts === 1 &&
+              ((meta.dumpProfile === "restricted-v1" &&
+                meta.contextStorage === undefined) ||
+                (meta.contextStorage === "separate-v1" &&
+                  meta.dumpProfile === undefined)) &&
               body.length <= 16 * 1024 * 1024,
             "production_complete_separate_context_rejected",
           );
           try {
-            context = JSON.parse(body.toString("utf8"));
+            separateContext = JSON.parse(body.toString("utf8"));
+            contextStorage = meta.contextStorage ?? meta.dumpProfile;
           } catch {
             check(false, "production_complete_context_json_rejected");
           }
@@ -74,11 +91,18 @@ export async function restoreCachedCompleteProductionArchive(config, {
         }
       },
     });
+    const separateLegacyContext = dbMetadata?.contextStorage === "separate-v1";
+    if (separateLegacyContext || dbMetadata?.dumpProfile === "restricted-v1") {
+      context = separateContext;
+    }
     check(
       dump && context?.format === "xfinder-postgres-context-v1" &&
         (dbMetadata.dumpProfile === "restricted-v1"
           ? contexts === 1 && context.dumpProfile === "restricted-v1" &&
-            context.kind === "database"
+            context.kind === "database" && contextStorage === "restricted-v1"
+          : separateLegacyContext
+          ? contexts === 1 && context.dumpProfile === undefined &&
+            context.kind === "database" && contextStorage === "separate-v1"
           : contexts === 0) &&
         context.environment === "production" &&
         context.projectRef === contract.production.projectRef &&
@@ -145,5 +169,6 @@ export async function restoreCachedCompleteProductionArchive(config, {
   } finally {
     dump?.fill(0);
     context = undefined;
+    separateContext = undefined;
   }
 }
