@@ -213,7 +213,7 @@ test("funded inventory criterion admits without fictional B2 balances or a redat
     projectedUpperMicroUSD: 1210270,
   };
   assert.equal(capacityDecision(q, at).allowed, true);
-  q.recurringMonthlyBudget.projectedUpperMicroUSD = 5400001;
+  q.recurringMonthlyBudget.projectedUpperMicroUSD = 7200001;
   assert.equal(capacityDecision(q, at).allowed, false);
 });
 
@@ -231,7 +231,7 @@ for (
     ],
     [
       "unfunded shared ledger",
-      (f) => f.input.ledger.projectedUpperMicroUSD = 1500000,
+      (f) => f.input.ledger.projectedUpperMicroUSD = 3300000,
     ],
     [
       "Cloudflare headroom",

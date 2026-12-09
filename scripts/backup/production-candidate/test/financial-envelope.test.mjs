@@ -106,7 +106,7 @@ test("full paid model exposes package rounding and does not invent a free allowa
 });
 
 test("default policy is fully paid and refuses an opening balance exceeding the December stop", async () => {
-  const f = fixture({ mode: "paid-upper", base: 1300000 });
+  const f = fixture({ mode: "paid-upper", base: 3100000 });
   const r = await f.controller.reserve(request(1));
   assert.equal(r.execute, false);
   assert.equal(r.status, "blocked_before_ceiling");
@@ -115,7 +115,7 @@ test("default policy is fully paid and refuses an opening balance exceeding the 
 });
 
 test("parallel capture reservations fund one fixed buffer and never cross the stop", async () => {
-  const f = fixture({ base: 1954530 });
+  const f = fixture({ base: 3754530 });
   const results = await Promise.all(
     Array.from(
       { length: 124 },
@@ -124,7 +124,7 @@ test("parallel capture reservations fund one fixed buffer and never cross the st
     ),
   );
   assert.equal(results.filter((r) => r.execute).length, 98);
-  assert.equal((await f.controller.status()).projectedUpperMicroUSD, 5376378);
+  assert.equal((await f.controller.status()).projectedUpperMicroUSD, 7176378);
   assert.equal(
     f.data.get("monthly-backup-budget/2026-12").reservationCount,
     99,
@@ -186,7 +186,7 @@ test("other consumers use the same ledger and block captures when the balance is
       participant: "vault",
       source: "account_ledger",
       monthUTC: "2026-12",
-      forecastMicroUSD: 5190000,
+      forecastMicroUSD: 6990000,
     },
     start,
     { requireAdmission: true },
@@ -196,7 +196,7 @@ test("other consumers use the same ledger and block captures when the balance is
   assert.equal(r.status, "blocked_before_ceiling");
   assert.equal(
     f.data.get("monthly-backup-budget/2026-12").reservedMicroUSD,
-    5390000,
+    7190000,
   );
 });
 

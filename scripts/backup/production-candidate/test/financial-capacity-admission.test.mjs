@@ -66,7 +66,7 @@ test("small synthetic profile includes egress and both invoice-package reserves"
 });
 
 test("prior shared expenses block remaining-month admission and are never reset", () => {
-  const f = setup(1, 1200000), before = structuredClone(f);
+  const f = setup(1, 3000000), before = structuredClone(f);
   assert.throws(
     () => validateFinancialCapacityAdmission(f.policy, f.input, at),
     /financial_capacity_remaining_month_exceeds_stop/,
@@ -230,6 +230,22 @@ test("December authorization admits the historical balance without resetting it"
       .projectedMonthUpperMicroUSD,
     5002394,
   );
+  assert.deepEqual(f.input, before);
+});
+
+test("December increase admits the saved 8 December balance with the full conservative forecast and no deduction", () => {
+  const f = setup(62, 2135736), p = protect(f);
+  const snapshot = Date.parse("2026-12-08T15:57:52.189Z");
+  f.input.ledger.snapshotAtUTC = new Date(snapshot).toISOString();
+  const before = structuredClone(f.input);
+  const result = validateFinancialCapacityAdmission(p, f.input, snapshot);
+  assert.equal(result.remainingMonthAttempts, 94);
+  assert.equal(result.remainingMonthForecastMicroUSD, 3290344);
+  assert.equal(result.projectedMonthUpperMicroUSD, 5426080);
+  assert.equal(result.projectedMonthUpperMicroUSD > 5400000, true);
+  assert.equal(result.projectedMonthUpperMicroUSD < 7200000, true);
+  assert.equal(result.priorReservationsPreserved, true);
+  assert.equal(result.fixedReserveIncluded, true);
   assert.deepEqual(f.input, before);
 });
 

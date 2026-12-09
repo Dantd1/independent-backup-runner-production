@@ -1,6 +1,18 @@
 import { requireSafe as check } from "./http.mjs";
+import { financialPolicyForWorker } from "./financial-worker-policy.mjs";
+import { validateFinancialCapacityAdmission } from "./financial-capacity-admission.mjs";
+import {
+  monthlyBackupBudgetAt,
+  readMonthlyBackupBudget,
+} from "./monthly-budget.mjs";
 
 function supportedIncident(prior, review) {
+  if (prior === "capacity-auto-1996323") {
+    const failedAt = Date.parse("2026-12-08T00:52:35.572Z");
+    return review.source === null && review.httpStatus === null &&
+      review.code === "financial_capacity_remaining_month_exceeds_stop" &&
+      review.renewalFailedAt === failedAt && review.blockAt === failedAt;
+  }
   const analyticsAt = Date.parse("2026-12-07T00:07:38.509Z");
   if (prior === "capacity-auto-1996224") {
     return review.source === null && review.httpStatus === null &&
@@ -21,7 +33,11 @@ function supportedIncident(prior, review) {
 
 function diagnosticMatches(record, review) {
   const diagnostic = record?.sourceDiagnostic;
-  if (review.priorOperationId === "capacity-auto-1996224") {
+  if (
+    ["capacity-auto-1996224", "capacity-auto-1996323"].includes(
+      review.priorOperationId,
+    )
+  ) {
     return diagnostic === undefined || diagnostic === null ||
       diagnostic.source === null && diagnostic.httpStatus === null;
   }
@@ -112,6 +128,32 @@ export async function reviewAutomaticCapacityFailure(tx, env, nextId, at) {
       !env.CAPACITY_VALIDATION_KV_FAILURE_REVIEW_JSON,
     "automatic_capacity_failure_review_required",
   );
+  if (prior === "capacity-auto-1996323") {
+    // The exact financial incident may only be reviewed under the newly funded
+    // December policy, with current ledger/protection, before writing any audit.
+    check(
+      monthlyBackupBudgetAt(at).authorizedMicroUSD === 8000000 &&
+        env.REQUIRE_MONTHLY_ADMISSION === "true" &&
+        env.CAPACITY_ADMISSION_MODE === "financial-inventory-v1",
+      "financial_failure_review_funded_policy_required",
+    );
+    const policy = financialPolicyForWorker(env, { now: () => at });
+    check(
+      policy?.options?.mode === "spend-cap-protected",
+      "financial_failure_review_protection_required",
+    );
+    let capacityPolicy;
+    try {
+      capacityPolicy = JSON.parse(env.CAPACITY_POLICY_JSON);
+    } catch {
+      capacityPolicy = null;
+    }
+    validateFinancialCapacityAdmission(policy, {
+      profile: capacityPolicy?.profile,
+      planned: capacityPolicy?.planned,
+      ledger: await readMonthlyBackupBudget(tx, at),
+    }, at);
+  }
   // Never delete the refusal, counters, funds, capture intent or health. The
   // caller atomically replaces the active pointer while claiming its one new
   // operation; only a successful admission may clear capacity/blocked later.
@@ -124,6 +166,12 @@ export async function reviewAutomaticCapacityFailure(tx, env, nextId, at) {
     automaticCronFailureReviewed: true,
     priorFailureAndBlockPreserved: true,
     reservationsPreserved: true,
+    ...(prior === "capacity-auto-1996323"
+      ? {
+        fundedDecemberPolicyRechecked: true,
+        financialAdmissionRechecked: true,
+      }
+      : {}),
     admissionWasAbsent: !admission,
     ...(prior === "capacity-auto-1996224"
       ? {

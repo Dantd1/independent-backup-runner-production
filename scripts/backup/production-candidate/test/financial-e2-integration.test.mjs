@@ -156,7 +156,7 @@ test("E2 intent, financial reservation and lease use one shared ledger without d
 });
 
 test("paid E2 refusal preserves unclaimed intent and exposes ceiling to existing monitor", async () => {
-  const f = setup({ base: 1300000, paid: true });
+  const f = setup({ base: 3100000, paid: true });
   await f.automatic.prepare();
   assert.equal(
     (await f.coordinator.claim(f.request)).status,
