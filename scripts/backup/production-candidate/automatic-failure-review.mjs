@@ -2,6 +2,15 @@ import { requireSafe as check } from "./http.mjs";
 import { limitedBody } from "./limited-body.mjs";
 import { nativeProfileFailureEvidence } from "./native-profile-failure-evidence.mjs";
 import {
+  DATABASE_CONTEXT_FAILURE,
+  databaseContextComparisonConfirmed,
+  databaseContextFailureEvidence,
+  databaseContextJobConfirmed,
+  databaseContextReviewReceipt,
+  databaseContextReviewStatus,
+  reviewDatabaseContextFailure,
+} from "./database-context-failure-review.mjs";
+import {
   PRECLAIM_CI_REASON,
   preclaimCIJobConfirmed,
   preclaimCIReceipt,
@@ -53,7 +62,12 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
     check(false, "automatic_review_scope_required");
   }
   const native = scope?.reason === "production_native_capability_drift";
-  const acceptedFields = native ? [...fields, "configurationFix"] : fields;
+  const context = scope?.reason === DATABASE_CONTEXT_FAILURE;
+  const acceptedFields = native
+    ? [...fields, "configurationFix"]
+    : context
+    ? [...fields, "packagingFix"]
+    : fields;
   check(
     scope && Object.keys(scope).length === acceptedFields.length &&
       Object.keys(scope).every((k) => acceptedFields.includes(k)) &&
@@ -69,6 +83,7 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
       sha(scope.failedHead) && sha(scope.fixedHead) &&
       scope.failedHead !== scope.fixedHead && sha(scope.evidenceCommit) &&
       (scope.reason === "account_partition_policy_required" || native ||
+        context ||
         scope.reason === PRECLAIM_CI_REASON),
     "automatic_review_scope_rejected",
   );
@@ -80,6 +95,13 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
     "automatic_review_window_expired",
   );
   if (native) nativeProfileFailureEvidence(scope);
+  if (context) {
+    databaseContextFailureEvidence(scope);
+    check(
+      env.CAPACITY_VALIDATION_ENABLED === "false",
+      "database_context_review_requires_closed_capacity",
+    );
+  }
   check(
     [
       "CAPTURE_ENABLED",
@@ -102,6 +124,9 @@ export function automaticFailureReviewStatus(env, at = Date.now()) {
 }
 
 function receipt(audit) {
+  if (audit.format === "automatic-database-context-review-v1") {
+    return databaseContextReviewReceipt(audit);
+  }
   if (audit.format === "automatic-preclaim-ci-review-v1") {
     return preclaimCIReceipt(audit);
   }
@@ -143,8 +168,11 @@ export function createAutomaticFailureReview(
       "automatic_review_github_identity_unavailable",
     );
     let requests = 0, receivedBytes = 0;
-    async function get(suffix) {
-      check(++requests <= 3, "automatic_review_github_limit");
+    async function get(suffix, publicRead = false) {
+      check(
+        ++requests <= (scope.reason === DATABASE_CONTEXT_FAILURE ? 4 : 3),
+        "automatic_review_github_limit",
+      );
       const r = await fetcher(
         "https://api.github.com/repos/" + scope.repository + "/" + suffix,
         {
@@ -152,7 +180,9 @@ export function createAutomaticFailureReview(
           redirect: "manual",
           signal: AbortSignal.timeout(15000),
           headers: {
-            Authorization: "Bearer " + env.GITHUB_DISPATCH_TOKEN,
+            ...(publicRead
+              ? {}
+              : { Authorization: "Bearer " + env.GITHUB_DISPATCH_TOKEN }),
             Accept: "application/vnd.github+json",
             "User-Agent": "xfinder-backup-review",
             "X-GitHub-Api-Version": "2022-11-28",
@@ -200,6 +230,8 @@ export function createAutomaticFailureReview(
         job.steps?.filter((s) => s.conclusion === "failure").length === 1 &&
         (scope.reason === PRECLAIM_CI_REASON
           ? preclaimCIJobConfirmed(job)
+          : scope.reason === DATABASE_CONTEXT_FAILURE
+          ? databaseContextJobConfirmed(job)
           : job.steps.some((s) =>
             s.name === "Claim one coordinator intent and capture" &&
             s.conclusion === "failure"
@@ -215,11 +247,33 @@ export function createAutomaticFailureReview(
       ref.object?.sha === scope.fixedHead,
       "automatic_review_fixed_head_drift",
     );
+    if (scope.reason === DATABASE_CONTEXT_FAILURE) {
+      check(
+        Date.parse(run.updated_at) <=
+          Date.parse(scope.packagingFix.deployedAtUTC),
+        "database_context_review_fix_predates_failure",
+      );
+      const comparison = await get(
+        "compare/" + scope.packagingFix.commit + "..." + scope.fixedHead +
+          "?per_page=1",
+        true,
+      );
+      check(
+        databaseContextComparisonConfirmed(comparison, scope),
+        "database_context_review_ancestry_or_delta_rejected",
+      );
+    }
     return {
       requests,
       receivedBytes,
       runCompletedAtUTC: run.updated_at,
       fixedHead: scope.fixedHead,
+      ...(scope.reason === DATABASE_CONTEXT_FAILURE
+        ? {
+          packagingAncestorConfirmed: true,
+          packagingFixCommit: scope.packagingFix.commit,
+        }
+        : {}),
       ...(scope.reason === PRECLAIM_CI_REASON
         ? { preclaimConfirmed: true, runCreatedAtUTC: run.created_at }
         : {}),
@@ -246,6 +300,14 @@ export function createAutomaticFailureReview(
         let target;
         if (summary.enabled && summary.reviewId === input.reviewId) {
           const s = automaticFailureReviewScope(env, now());
+          if (s.reason === DATABASE_CONTEXT_FAILURE) {
+            return {
+              status: "automatic_failure_review_observed",
+              found: false,
+              reviewId: input.reviewId,
+              target: await databaseContextReviewStatus(storage, s, now()),
+            };
+          }
           if (s.reason === PRECLAIM_CI_REASON) {
             return {
               status: "automatic_failure_review_observed",
@@ -291,6 +353,18 @@ export function createAutomaticFailureReview(
           now,
           assertScope: () => automaticFailureReviewScope(env, now()),
         });
+      }
+      if (scope.reason === DATABASE_CONTEXT_FAILURE) {
+        return await reviewDatabaseContextFailure(
+          storage,
+          input,
+          scope,
+          provider,
+          {
+            now,
+            assertScope: () => automaticFailureReviewScope(env, now()),
+          },
+        );
       }
       // Network reads finish before the transaction. Revalidate the window and
       // every storage predicate inside it; no await of external IO in the atom.
