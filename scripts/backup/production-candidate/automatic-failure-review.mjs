@@ -1,6 +1,13 @@
 import { requireSafe as check } from "./http.mjs";
 import { limitedBody } from "./limited-body.mjs";
 import { nativeProfileFailureEvidence } from "./native-profile-failure-evidence.mjs";
+import {
+  PRECLAIM_CI_REASON,
+  preclaimCIJobConfirmed,
+  preclaimCIReceipt,
+  preclaimCIStatus,
+  reviewPreclaimCI,
+} from "./preclaim-ci-failure-review.mjs";
 
 const uuid = (s) =>
   /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(s ?? "");
@@ -61,7 +68,8 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
       /^[a-z]{20}$/.test(scope.projectRef) &&
       sha(scope.failedHead) && sha(scope.fixedHead) &&
       scope.failedHead !== scope.fixedHead && sha(scope.evidenceCommit) &&
-      (scope.reason === "account_partition_policy_required" || native),
+      (scope.reason === "account_partition_policy_required" || native ||
+        scope.reason === PRECLAIM_CI_REASON),
     "automatic_review_scope_rejected",
   );
   const from = Date.parse(scope.fromUTC), until = Date.parse(scope.untilUTC);
@@ -94,6 +102,9 @@ export function automaticFailureReviewStatus(env, at = Date.now()) {
 }
 
 function receipt(audit) {
+  if (audit.format === "automatic-preclaim-ci-review-v1") {
+    return preclaimCIReceipt(audit);
+  }
   return {
     reviewId: audit.reviewId,
     dispatchId: audit.dispatchId,
@@ -187,10 +198,12 @@ export function createAutomaticFailureReview(
         String(job.id) === scope.jobId && job.name === "capture" &&
         job.status === "completed" && job.conclusion === "failure" &&
         job.steps?.filter((s) => s.conclusion === "failure").length === 1 &&
-        job.steps.some((s) =>
-          s.name === "Claim one coordinator intent and capture" &&
-          s.conclusion === "failure"
-        ) &&
+        (scope.reason === PRECLAIM_CI_REASON
+          ? preclaimCIJobConfirmed(job)
+          : job.steps.some((s) =>
+            s.name === "Claim one coordinator intent and capture" &&
+            s.conclusion === "failure"
+          )) &&
         job.steps.some((s) =>
           s.name === "Remove private inputs and backup clients" &&
           s.conclusion === "success"
@@ -207,6 +220,9 @@ export function createAutomaticFailureReview(
       receivedBytes,
       runCompletedAtUTC: run.updated_at,
       fixedHead: scope.fixedHead,
+      ...(scope.reason === PRECLAIM_CI_REASON
+        ? { preclaimConfirmed: true, runCreatedAtUTC: run.created_at }
+        : {}),
     };
   }
   return {
@@ -230,6 +246,14 @@ export function createAutomaticFailureReview(
         let target;
         if (summary.enabled && summary.reviewId === input.reviewId) {
           const s = automaticFailureReviewScope(env, now());
+          if (s.reason === PRECLAIM_CI_REASON) {
+            return {
+              status: "automatic_failure_review_observed",
+              found: false,
+              reviewId: input.reviewId,
+              target: await preclaimCIStatus(storage, s),
+            };
+          }
           const op = await storage.get("operation/" + s.operationId);
           const active = await storage.get("active-operation");
           const pending = await storage.get("automatic/pending");
@@ -262,6 +286,12 @@ export function createAutomaticFailureReview(
       const provider = input.action === "reconcile"
         ? await github(scope)
         : undefined;
+      if (scope.reason === PRECLAIM_CI_REASON) {
+        return await reviewPreclaimCI(storage, input, scope, provider, {
+          now,
+          assertScope: () => automaticFailureReviewScope(env, now()),
+        });
+      }
       // Network reads finish before the transaction. Revalidate the window and
       // every storage predicate inside it; no await of external IO in the atom.
       return storage.transaction(async (tx) => {

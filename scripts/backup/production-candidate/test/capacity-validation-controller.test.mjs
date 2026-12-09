@@ -200,7 +200,7 @@ test("successful capacity-only admission closes window without capture or rollba
   assert.equal(r.metadataWindowClosed, true);
   assert.equal(r.reservationClosed, true);
   assert.equal(r.closedAfter, true);
-  assert.equal(r.monthlyBudgetUSD, 6);
+  assert.equal(r.monthlyBudgetUSD, 8);
   assert(!f.events.includes("rollbackCandidate"));
 });
 
@@ -264,13 +264,13 @@ for (
     ],
     [
       "unfunded forecast",
-      (q) => q.financialAdmission.projectedMonthUpperMicroUSD = 5400001,
+      (q) => q.financialAdmission.projectedMonthUpperMicroUSD = 7200001,
       "capacity_financial_admission_expired_or_unfunded",
       "projectedFunded",
     ],
     [
       "unfunded full month",
-      (q) => q.financialAdmission.full31DayScenarioMicroUSD = 5400001,
+      (q) => q.financialAdmission.full31DayScenarioMicroUSD = 7200001,
       "capacity_financial_admission_expired_or_unfunded",
       "fullMonthFunded",
     ],
