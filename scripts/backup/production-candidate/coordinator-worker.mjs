@@ -467,10 +467,18 @@ export default {
       ) {
         return reply(503, { status: "monthly_reconciliation_disabled" });
       }
-      if (
-        method === "reviewAutomaticFailure" && input?.action !== "status" &&
-        env.AUTOMATIC_FAILURE_REVIEW_ENABLED !== "true"
-      ) return reply(503, { status: "automatic_review_disabled" });
+      if (method === "reviewAutomaticFailure" && input?.action !== "status") {
+        const diagnostic = input?.action === "diagnose";
+        if (
+          diagnostic
+            ? env.AUTOMATIC_GITHUB_DIAGNOSTIC_ONLY !== "true" ||
+              env.AUTOMATIC_FAILURE_REVIEW_ENABLED !== "false"
+            : env.AUTOMATIC_FAILURE_REVIEW_ENABLED !== "true" ||
+              env.AUTOMATIC_GITHUB_DIAGNOSTIC_ONLY === "true"
+        ) {
+          return reply(503, { status: "automatic_review_disabled" });
+        }
+      }
       if (method === "commissionMonitor") {
         if (
           env.MONITOR_COMMISSIONING_ENABLED !== "true" ||

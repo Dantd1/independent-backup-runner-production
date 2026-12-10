@@ -183,7 +183,7 @@ export function createAutomaticFailureReview(
   env,
   { fetcher = fetch, now = Date.now } = {},
 ) {
-  async function github(scope) {
+  async function github(scope, diagnosticReads) {
     check(
       typeof env.GITHUB_DISPATCH_TOKEN === "string" &&
         env.GITHUB_DISPATCH_TOKEN.length >= 16 &&
@@ -239,6 +239,15 @@ export function createAutomaticFailureReview(
           r.redirected ? "redirect_refused" : "http_refused",
         );
       }
+      diagnosticReads?.push({
+        method: "GET",
+        stage,
+        ordinal: requests,
+        credentialMode: publicRead
+          ? "public_unauthenticated"
+          : "dedicated_token",
+        http: r.status,
+      });
       const bytes = await limitedBody(r, 131072);
       receivedBytes += bytes.length;
       check(receivedBytes <= 262144, "automatic_review_github_byte_limit");
@@ -369,9 +378,97 @@ export function createAutomaticFailureReview(
     async execute(input) {
       check(
         input && Object.keys(input).length === 2 && uuid(input.reviewId) &&
-          ["status", "reconcile", "rollback"].includes(input.action),
+          ["status", "reconcile", "rollback", "diagnose"].includes(
+            input.action,
+          ),
         "automatic_review_input_rejected",
       );
+      const diagnosticOnly = env.AUTOMATIC_GITHUB_DIAGNOSTIC_ONLY === "true";
+      check(
+        !diagnosticOnly || ["status", "diagnose"].includes(input.action),
+        "automatic_diagnostic_mutation_forbidden",
+      );
+      if (
+        input.action === "diagnose" ||
+        input.action === "status" && diagnosticOnly
+      ) {
+        const diagnosticEnvironment = () => {
+          check(
+            diagnosticOnly &&
+              [
+                "CAPTURE_ENABLED",
+                "AUTOMATIC_DISPATCH_ENABLED",
+                "AUTOMATIC_CAPACITY_RENEWAL_ENABLED",
+                "AUTOMATIC_FAILURE_REVIEW_ENABLED",
+                "CAPACITY_VALIDATION_ENABLED",
+              ].every((k) => env[k] === "false"),
+            "automatic_diagnostic_closed_controls_required",
+          );
+          return { ...env, AUTOMATIC_FAILURE_REVIEW_ENABLED: "true" };
+        };
+        // Validation uses the existing bounded scope. No review gate is opened.
+        const scope = automaticFailureReviewScope(
+          diagnosticEnvironment(),
+          now(),
+        );
+        check(
+          scope.reviewId === input.reviewId &&
+            scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON,
+          "automatic_diagnostic_identity_rejected",
+        );
+        if (input.action === "status") {
+          return {
+            status: "automatic_github_diagnostic_ready",
+            contract: 1,
+            reviewId: scope.reviewId,
+            untilUTC: scope.untilUTC,
+            providerRequests: 0,
+            stateChanged: false,
+          };
+        }
+        const reads = [];
+        let providerProofPassed = false, criterion = null;
+        try {
+          await github(scope, reads);
+          providerProofPassed = true;
+        } catch (error) {
+          // Installed GitHub failure serialization remains the sole HTTP-error path.
+          if (error.githubReadDiagnostic) throw error;
+          const criteria = [
+            "automatic_review_github_identity_unavailable",
+            "automatic_review_github_limit",
+            "automatic_review_github_byte_limit",
+            "automatic_review_github_json_required",
+            "automatic_review_failed_run_unconfirmed",
+            "automatic_review_job_cleanup_unconfirmed",
+            "automatic_review_fixed_head_drift",
+            "native_diagnostic_publication_predates_failure",
+            "native_diagnostic_ancestry_or_delta_rejected",
+          ];
+          criterion = criteria.includes(error.safeCode)
+            ? error.safeCode
+            : "automatic_diagnostic_details_suppressed";
+        }
+        check(
+          same(
+            scope,
+            automaticFailureReviewScope(diagnosticEnvironment(), now()),
+          ),
+          "automatic_diagnostic_scope_changed",
+        );
+        // Return unconditionally: never enter a storage transaction or release pending.
+        return {
+          status: "automatic_github_diagnostic_complete",
+          reads,
+          providerProofPassed,
+          criterion,
+          stateChanged: false,
+          reviewApplied: false,
+          captureTriggered: false,
+          renewalTriggered: false,
+          retryAuthorized: false,
+        };
+      }
       const key = "automatic/reconciliation/" + input.reviewId;
       if (input.action === "status") {
         const audit = await storage.get(key);

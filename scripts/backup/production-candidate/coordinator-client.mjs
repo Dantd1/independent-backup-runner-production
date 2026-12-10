@@ -59,7 +59,7 @@ export function createCoordinatorClient(
       if (!response.ok || response.redirected) {
         const githubReadDiagnostic =
           path === "/consumer/recovery/automatic/reconcile-failure" &&
-            input?.action === "reconcile" &&
+            ["reconcile", "diagnose"].includes(input?.action) &&
             response.status === 409 &&
             result.status === GITHUB_REVIEW_BLOCKED &&
             [
