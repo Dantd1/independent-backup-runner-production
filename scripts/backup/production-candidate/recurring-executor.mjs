@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sanitizeNativeDumpTelemetry } from "./native-dump-telemetry.mjs";
 import { Buffer } from "node:buffer";
 import process from "node:process";
 import { runProductionOperation } from "./operational.mjs";
@@ -211,8 +212,10 @@ export async function runRecurringProductionCapture(
           : "capture_failed",
       });
     } catch {
+      const diagnostic = sanitizeNativeDumpTelemetry(error.nativeDumpTelemetry);
       throw Object.assign(Error("recurring_closure_confirmation_pending"), {
         safeCode: "recurring_closure_confirmation_pending",
+        ...(diagnostic ? { nativeDumpTelemetry: diagnostic } : {}),
       });
     }
     throw error;

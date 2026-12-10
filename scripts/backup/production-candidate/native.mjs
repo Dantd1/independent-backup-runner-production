@@ -10,6 +10,10 @@ import {
 } from "./policy.mjs";
 import { requireSafe } from "./http.mjs";
 import {
+  createNativeDumpTelemetry,
+  NATIVE_DUMP_TELEMETRY_LIMITS,
+} from "./native-dump-telemetry.mjs";
+import {
   readRestrictedContext,
   RESTRICTED_SCHEMAS,
 } from "./restricted-dump.mjs";
@@ -97,7 +101,7 @@ export async function createStagingNativeDatabase(metadata, options = {}) {
   assertMetadataOnly(metadata);
   requireSafe(
     metadata?.environment === "staging" &&
-      metadata.projectRef === "qlwmpfdvctjutstrfloo" &&
+      metadata.projectRef === "ssssssssssssssssssss" &&
       /^xfinder_db_bak_stg_\d{8}_[a-f0-9]{8}$/.test(metadata.role || ""),
     "native_staging_target_rejected",
   );
@@ -121,6 +125,7 @@ async function openNativeDatabase(
     sqlFactory = postgres,
     includeRecoveryContext = false,
     dumpProfile = "legacy-v1",
+    onDumpTelemetry,
   } = {},
 ) {
   requireSafe(
@@ -285,6 +290,7 @@ async function openNativeDatabase(
       };
       const args = [
         "--format=custom",
+        "--verbose",
         "--compress=6",
         "--no-password",
         "--lock-wait-timeout=30s",
@@ -299,6 +305,8 @@ async function openNativeDatabase(
         const clean = () => {
           activeAborts.delete(abort);
           clearTimeout(timer);
+          clearInterval(progressTimer);
+          telemetry?.discard();
           signal?.removeEventListener("abort", abort);
           for (const b of chunks) b.fill(0);
         };
@@ -306,11 +314,30 @@ async function openNativeDatabase(
           if (settled) return;
           settled = true;
           child?.kill("SIGKILL");
+          clearTimeout(timer);
+          clearInterval(progressTimer);
+          const diagnostic = telemetry?.finish(code);
           clean();
-          reject(Object.assign(Error(code), { safeCode: code }));
+          reject(
+            Object.assign(Error(code), {
+              safeCode: code,
+              ...(diagnostic ? { nativeDumpTelemetry: diagnostic } : {}),
+            }),
+          );
         };
         const abort = () => fail("native_dump_aborted"),
           timer = setTimeout(() => fail("native_dump_deadline"), timeoutMs);
+        // The original deadline is armed before any observer can run.
+        const telemetry = createNativeDumpTelemetry({
+          deadlineMs: timeoutMs,
+          onEvent: onDumpTelemetry,
+        });
+        telemetry.start();
+        const progressTimer = setInterval(
+          () => telemetry.sample(),
+          NATIVE_DUMP_TELEMETRY_LIMITS.progressIntervalMs,
+        );
+        progressTimer.unref?.();
         signal?.addEventListener("abort", abort, { once: true });
         activeAborts.add(abort);
         try {
@@ -320,20 +347,24 @@ async function openNativeDatabase(
             windowsHide: true,
             stdio: ["ignore", "pipe", "pipe"],
           });
+          telemetry.spawned();
         } catch {
           return fail("native_dump_start_failed");
         }
-        // Never log stderr: it can contain connection details or database content.
+        // Only fixed phase categories leave the bounded parser; prose is discarded.
+        child.stderr?.on("data", (chunk) => telemetry.stderr(chunk));
         child.stderr?.resume();
         child.once("error", () => fail("native_dump_process_failed"));
         child.stdout.on("data", (chunk) => {
           if (settled) return;
+          telemetry.stdout(chunk.length);
           size += chunk.length;
           if (size > maxBytes) return fail("native_dump_size_limit");
           chunks.push(Buffer.from(chunk));
         });
-        child.once("close", (code) => {
+        child.once("close", (code, signal) => {
           if (settled) return;
+          telemetry.exited(code, signal);
           if (code !== 0 || size === 0) return fail("native_dump_failed");
           const bytes = Buffer.concat(chunks);
           if (bytes.subarray(0, 5).toString() !== "PGDMP") {
@@ -341,6 +372,7 @@ async function openNativeDatabase(
             return fail("native_dump_format_rejected");
           }
           settled = true;
+          telemetry.finish("native_dump_complete");
           clean();
           resolve(bytes);
         });

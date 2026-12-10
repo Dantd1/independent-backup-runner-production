@@ -7,6 +7,7 @@ import { productionRecurringReadiness } from "./recurring-readiness.mjs";
 import { consumerOperationId } from "./consumer-cutover.mjs";
 import { productionContract } from "./policy.mjs";
 import { prepareAutomaticInput } from "./automatic-input.mjs";
+import { sanitizeNativeDumpTelemetry } from "./native-dump-telemetry.mjs";
 let client, key, receipt;
 try {
   const [mode = "plan", file, receiptFile] = process.argv.slice(2);
@@ -80,10 +81,12 @@ try {
     );
   }
 } catch (error) {
+  const diagnostic = sanitizeNativeDumpTelemetry(error.nativeDumpTelemetry);
   if (receipt) {
     await receipt.writeFile(
       JSON.stringify({
         status: "leased_capture_failed",
+        ...(diagnostic ? { nativeDumpTelemetry: diagnostic } : {}),
         code: /^[a-z_]{1,100}$/.test(error.safeCode || "")
           ? error.safeCode
           : "details_suppressed",
@@ -94,6 +97,7 @@ try {
   console.log(
     JSON.stringify({
       status: "recurring_capture_blocked",
+      ...(diagnostic ? { nativeDumpTelemetry: diagnostic } : {}),
       code: /^[a-z_]{1,100}$/.test(error.safeCode || "")
         ? error.safeCode
         : "recurring_input_or_enablement_required",

@@ -1,5 +1,6 @@
 import { productionContract, validateBindings } from "./policy.mjs";
 import { assertNativeProfile } from "./native-profile.mjs";
+import { sanitizeNativeDumpTelemetry } from "./native-dump-telemetry.mjs";
 const check = (ok, code) => {
   if (!ok) throw Object.assign(Error(code), { safeCode: code });
 };
@@ -129,8 +130,10 @@ export async function withDatabaseSnapshot(
       },
     );
   } catch (error) {
+    const diagnostic = sanitizeNativeDumpTelemetry(error.nativeDumpTelemetry);
     throw Object.assign(Error(error.safeCode || "database_snapshot_failed"), {
       safeCode: error.safeCode || "database_snapshot_failed",
+      ...(diagnostic ? { nativeDumpTelemetry: diagnostic } : {}),
     });
   } finally {
     abort.abort();

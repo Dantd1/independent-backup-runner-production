@@ -13,6 +13,7 @@ import { seedSourceBatches } from "./seed.mjs";
 import { captureIncrementalArchive } from "./incremental.mjs";
 import { INSPECT_DATABASE_SQL } from "./database.mjs";
 import { assertNativeProfile } from "./native-profile.mjs";
+import { sanitizeNativeDumpTelemetry } from "./native-dump-telemetry.mjs";
 import * as age from "age-encryption";
 import { randomUUID } from "node:crypto";
 import { storagePartitionCap } from "../account-partitions.mjs";
@@ -121,6 +122,14 @@ export async function createProductionRuntime(
         caFile: env.PRODUCTION_DB_CA_FILE,
         binary: env.PRODUCTION_PG_DUMP,
         timeoutMs: 600000,
+        onDumpTelemetry: (event) => {
+          const telemetry = sanitizeNativeDumpTelemetry(event);
+          if (telemetry) {
+            console.log(
+              JSON.stringify({ status: "native_dump_telemetry", telemetry }),
+            );
+          }
+        },
         includeRecoveryContext: true,
         // Reuse the native format qualified in staging. Managed Auth cannot be
         // captured by the superseded selective-grants profile on hosted Supabase.
