@@ -3,6 +3,10 @@ import { createBackupCoordinator } from "./coordinator-state.mjs";
 import { financialPolicyForWorker } from "./financial-worker-policy.mjs";
 import { FINANCIAL_INVENTORY_MODE } from "./financial-inventory-basis.mjs";
 import { limitedBody } from "./limited-body.mjs";
+import {
+  GITHUB_REVIEW_BLOCKED,
+  reviewGithubFailureReply,
+} from "./automatic-review-github-diagnostic.mjs";
 import { createSharedConsumptionAuthority } from "./shared-consumption.mjs";
 import { reconcileMonthlyAdmission } from "./monthly-admission.mjs";
 import { createCapacityRuntime } from "./capacity-runtime.mjs";
@@ -129,8 +133,15 @@ export class BackupCoordinator extends DurableObject {
       automaticFailureReview: automaticFailureReviewStatus(this.env),
     };
   }
-  reviewAutomaticFailure(input) {
-    return this.automaticFailureReview.execute(input);
+  async reviewAutomaticFailure(input) {
+    try {
+      return await this.automaticFailureReview.execute(input);
+    } catch (error) {
+      // Return a narrow JSON result across RPC; never depend on Error properties.
+      const blocked = reviewGithubFailureReply(error);
+      if (blocked) return blocked;
+      throw error;
+    }
   }
   b2CapacityStatus(input) {
     return this.b2Capacity.status(input);
@@ -499,6 +510,23 @@ export default {
         input.kind = role;
       }
       const result = await stub[method](input);
+      if (
+        method === "reviewAutomaticFailure" &&
+        result?.status === GITHUB_REVIEW_BLOCKED
+      ) {
+        const blocked = reviewGithubFailureReply({
+          safeCode: result.code,
+          githubReadDiagnostic: result.githubReadDiagnostic,
+        });
+        return reply(
+          409,
+          blocked ??
+            {
+              status: "blocked",
+              code: "automatic_review_github_diagnostic_invalid",
+            },
+        );
+      }
       return reply(
         ["capacityProbe", "capacityAdmit", "b2CapacityProbe"].includes(
             method,

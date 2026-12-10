@@ -2,6 +2,10 @@ import { createHmac, randomUUID } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { requireSafe as check } from "./http.mjs";
 import { limitedBody } from "./limited-body.mjs";
+import {
+  GITHUB_REVIEW_BLOCKED,
+  reviewGithubFailureReply,
+} from "./automatic-review-github-diagnostic.mjs";
 export function createCoordinatorClient(
   { url, key, fetcher = fetch, now = Date.now, localTest = false },
 ) {
@@ -53,9 +57,26 @@ export function createCoordinatorClient(
     try {
       const result = JSON.parse(bytes.toString());
       if (!response.ok || response.redirected) {
+        const githubReadDiagnostic =
+          path === "/consumer/recovery/automatic/reconcile-failure" &&
+            input?.action === "reconcile" &&
+            response.status === 409 &&
+            result.status === GITHUB_REVIEW_BLOCKED &&
+            [
+              "automatic_review_github_read_refused",
+              "automatic_review_github_transport_failed",
+            ].includes(result.code)
+            ? reviewGithubFailureReply({
+              safeCode: result.code,
+              githubReadDiagnostic: result.githubReadDiagnostic,
+            })?.githubReadDiagnostic
+            : undefined;
         throw Object.assign(Error("coordinator_remote_denied"), {
           safeCode: "coordinator_remote_denied",
           remoteStatus: response.status,
+          ...(githubReadDiagnostic
+            ? { remoteGithubReadDiagnostic: githubReadDiagnostic }
+            : {}),
           remoteCode:
             /^[a-z0-9_]{1,100}$/.test(result.code || result.status || "")
               ? (result.code || result.status)

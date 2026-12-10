@@ -1,0 +1,341 @@
+import { requireSafe as check } from "./http.mjs";
+
+export const NATIVE_DUMP_DIAGNOSTIC_REASON = "native_dump_deadline";
+export const NATIVE_DUMP_TELEMETRY_FILES = Object.freeze([
+  "native-dump-telemetry.mjs",
+  "native.mjs",
+  "database.mjs",
+  "operational.mjs",
+  "recurring-executor.mjs",
+  "recurring-run.mjs",
+  "test/native-dump-telemetry.test.mjs",
+  "test/native-dump-telemetry-integration.test.mjs",
+  "test/native-dump-telemetry-closure.test.mjs",
+].map((name) => "scripts/backup/production-candidate/" + name));
+export const NATIVE_DUMP_DIAGNOSTIC_REVIEW_FILES = Object.freeze([
+  "automatic-failure-review.mjs",
+  "native-dump-diagnostic-review.mjs",
+  "test/native-dump-diagnostic-review.test.mjs",
+].map((name) => "scripts/backup/production-candidate/" + name));
+const fields = [
+  "format",
+  "telemetryCommit",
+  "telemetryPublishedAtUTC",
+  "failureRecordedAtUTC",
+  "deadlineMs",
+  "progressIntervalMs",
+  "maxEvents",
+  "maxEventBytes",
+  "automaticAttempts",
+  "timeoutCauseKnown",
+];
+const canonical = (v) =>
+  JSON.stringify(
+    v,
+    (_, x) =>
+      x && typeof x === "object" && !Array.isArray(x)
+        ? Object.fromEntries(
+          Object.entries(x).sort(([a], [b]) => a.localeCompare(b)),
+        )
+        : x,
+  );
+const same = (a, b) => canonical(a) === canonical(b);
+
+// This is explicitly a diagnostic retry, never evidence that the dump was fixed.
+// The scope is an expiring maintenance binding, not untrusted request input.
+export function nativeDumpDiagnosticEvidence(scope) {
+  const p = scope.diagnosticRetry;
+  const failed = Date.parse(p?.failureRecordedAtUTC),
+    published = Date.parse(p?.telemetryPublishedAtUTC),
+    from = Date.parse(scope.fromUTC);
+  check(
+    scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON && p &&
+      Object.keys(p).length === fields.length &&
+      Object.keys(p).every((k) => fields.includes(k)) &&
+      p.format === "native-dump-instrumented-retry-v1" &&
+      /^[a-f0-9]{40}$/.test(p.telemetryCommit ?? "") &&
+      p.telemetryCommit === scope.evidenceCommit &&
+      p.telemetryCommit !== scope.failedHead &&
+      p.telemetryCommit !== scope.fixedHead &&
+      p.deadlineMs === 600000 && p.progressIntervalMs === 30000 &&
+      p.maxEvents === 64 && p.maxEventBytes === 1024 &&
+      p.automaticAttempts === 1 && p.timeoutCauseKnown === false &&
+      [failed, published, from].every(Number.isFinite) &&
+      failed > 0 && failed < published && published <= from,
+    "native_diagnostic_evidence_rejected",
+  );
+  return structuredClone(p);
+}
+
+export function nativeDumpDiagnosticJobConfirmed(job) {
+  const names = [
+    "Run npm test",
+    "Prepare pinned read-only native client",
+    "Prepare protected inputs",
+    "Claim one coordinator intent and capture",
+    "Remove private inputs and backup clients",
+  ];
+  const rows = names.map((name) => job.steps?.filter((s) => s.name === name));
+  return rows.every((r) => r?.length === 1) &&
+    rows.every((r, i) =>
+      Number.isSafeInteger(r[0].number) &&
+      r[0].conclusion === (i === 3 ? "failure" : "success") &&
+      (i === 0 || r[0].number > rows[i - 1][0].number)
+    ) && job.steps.filter((s) => s.conclusion === "failure").length === 1;
+}
+
+export function nativeDumpDiagnosticComparison(comparison, scope, part) {
+  const telemetry = part === "telemetry";
+  if (!telemetry && part !== "review") return false;
+  const base = telemetry
+    ? scope.failedHead
+    : scope.diagnosticRetry.telemetryCommit;
+  const head = telemetry
+    ? scope.diagnosticRetry.telemetryCommit
+    : scope.fixedHead;
+  const expected = telemetry
+    ? NATIVE_DUMP_TELEMETRY_FILES
+    : NATIVE_DUMP_DIAGNOSTIC_REVIEW_FILES;
+  const commit = comparison?.commits?.[0], files = comparison?.files;
+  return comparison?.status === "ahead" && comparison.behind_by === 0 &&
+    comparison.ahead_by === 1 && comparison.total_commits === 1 &&
+    comparison.base_commit?.sha === base &&
+    comparison.merge_base_commit?.sha === base &&
+    comparison.commits?.length === 1 && commit.sha === head &&
+    commit.parents?.length === 1 && commit.parents[0].sha === base &&
+    Array.isArray(files) && files.length === expected.length &&
+    new Set(files.map((f) => f.filename)).size === files.length &&
+    files.every((f) =>
+      expected.includes(f.filename) &&
+      f.status === (telemetry
+          ? /\/(?:native-dump-telemetry\.mjs|native-dump-telemetry(?:-integration|-closure)?\.test\.mjs)$/
+              .test(f.filename)
+            ? "added"
+            : "modified"
+          : f.filename.endsWith("/automatic-failure-review.mjs")
+          ? "modified"
+          : "added")
+    );
+}
+
+function matched(active, operation, last, scope, at) {
+  return active?.operationId === scope.operationId &&
+    active.phase === "failed" &&
+    active.reason === NATIVE_DUMP_DIAGNOSTIC_REASON &&
+    same(active, operation) &&
+    operation.projectRef === scope.projectRef &&
+    operation.repository === scope.repository &&
+    Number.isSafeInteger(operation.sourceRequests) &&
+    operation.sourceRequests >= 0 &&
+    Number.isSafeInteger(operation.maxSourceRequests) &&
+    operation.maxSourceRequests > 0 &&
+    operation.maxSourceRequests <= 1024 &&
+    operation.sourceRequests <= operation.maxSourceRequests &&
+    Number.isSafeInteger(operation.startedAt) && operation.startedAt > 0 &&
+    last?.operationId === scope.operationId && last.phase === "failed" &&
+    last.reason === NATIVE_DUMP_DIAGNOSTIC_REASON &&
+    Number.isSafeInteger(last.at) &&
+    operation.startedAt <= last.at && last.at <= at &&
+    last.at === Date.parse(scope.diagnosticRetry.failureRecordedAtUTC);
+}
+const pendingMatched = (p, scope) =>
+  p?.dispatchId === scope.dispatchId && p.operationId === scope.operationId &&
+  p.runId === scope.runId && p.phase === "claimed" &&
+  Number.isSafeInteger(p.createdAt) && p.createdAt > 0 &&
+  Object.keys(p).every((k) =>
+    ["dispatchId", "createdAt", "phase", "operationId", "runId"].includes(k)
+  );
+const retryKey = (scope) =>
+  "automatic/native-diagnostic-retry/" + scope.operationId;
+
+export async function nativeDumpDiagnosticStatus(storage, scope, at) {
+  const operation = await storage.get("operation/" + scope.operationId),
+    active = await storage.get("active-operation"),
+    last = await storage.get("last-attempt"),
+    pending = await storage.get("automatic/pending");
+  const valid = matched(active, operation, last, scope, at);
+  return {
+    operationId: scope.operationId,
+    failedLeaseMatched: valid,
+    pendingMatched: pendingMatched(pending, scope),
+    sourceRequests: valid ? operation.sourceRequests : null,
+    maxSourceRequests: valid ? operation.maxSourceRequests : null,
+    diagnosticRetryPreviouslyAuthorized: Boolean(
+      await storage.get(retryKey(scope)),
+    ),
+    timeoutCauseKnown: false,
+    providerVerificationRequired: true,
+    stateChanged: false,
+  };
+}
+
+export function nativeDumpDiagnosticReceipt(audit) {
+  return {
+    reviewId: audit.reviewId,
+    dispatchId: audit.dispatchId,
+    operationId: audit.operationId,
+    runId: audit.runId,
+    phase: audit.phase,
+    reviewedAtUTC: audit.reviewedAtUTC,
+    ...(audit.rolledBackAtUTC
+      ? { rolledBackAtUTC: audit.rolledBackAtUTC }
+      : {}),
+    diagnosticRetryOnly: true,
+    timeoutCauseKnown: false,
+    automaticAttemptsAuthorized: 1,
+    telemetryCommit: audit.diagnosticRetry.telemetryCommit,
+    instrumentedCandidateHead: audit.provider.fixedHead,
+    failedOperationPreserved: true,
+    budgetReservationsPreserved: true,
+    successHealthUnchanged: true,
+    monthlyCounterUnchanged: true,
+    priorSourceUsagePreserved: true,
+    sourceRequests: audit.failedLease.sourceRequests,
+    maxSourceRequests: audit.failedLease.maxSourceRequests,
+    captureTriggered: false,
+    renewalTriggered: false,
+  };
+}
+
+// Only audit/indexes and the exact pending latch may change. No provider IO,
+// finance writer, scheduler or capture callback is available in this transaction.
+export async function reviewNativeDumpDiagnostic(
+  storage,
+  input,
+  scope,
+  provider,
+  { now, assertScope },
+) {
+  return await storage.transaction(async (tx) => {
+    check(same(assertScope(), scope), "native_diagnostic_scope_changed");
+    nativeDumpDiagnosticEvidence(scope);
+    check(
+      input.reviewId === scope.reviewId &&
+        ["reconcile", "rollback"].includes(input.action),
+      "native_diagnostic_action_rejected",
+    );
+    const key = "automatic/reconciliation/" + scope.reviewId,
+      indexKey = "automatic/reconciliation-by-intent/" + scope.dispatchId,
+      oneRetryKey = retryKey(scope),
+      prior = await tx.get(key);
+    const evidenceMatches = (p) =>
+      p?.format === "automatic-native-diagnostic-review-v1" &&
+      p.dispatchId === scope.dispatchId &&
+      p.operationId === scope.operationId &&
+      p.runId === scope.runId && p.reason === scope.reason &&
+      p.evidenceCommit === scope.evidenceCommit &&
+      p.provider.fixedHead === scope.fixedHead &&
+      same(p.diagnosticRetry, scope.diagnosticRetry);
+    if (input.action === "reconcile" && prior) {
+      check(
+        prior.phase === "reviewed" && evidenceMatches(prior) &&
+          await tx.get(indexKey) === scope.reviewId &&
+          await tx.get(oneRetryKey) === scope.reviewId,
+        "native_diagnostic_replay_rejected",
+      );
+      return {
+        status: "automatic_failure_already_reviewed",
+        ...nativeDumpDiagnosticReceipt(prior),
+      };
+    }
+    const active = await tx.get("active-operation"),
+      operation = await tx.get("operation/" + scope.operationId),
+      last = await tx.get("last-attempt"),
+      health = await tx.get("success-health");
+    check(
+      matched(active, operation, last, scope, now()),
+      "native_diagnostic_failed_lease_changed",
+    );
+    check(
+      !health || health.operationId !== scope.operationId &&
+          Date.parse(health.completedAt) <= last.at,
+      "native_diagnostic_new_success_conflict",
+    );
+    const month = new Date(operation.startedAt).toISOString().slice(0, 7),
+      countKey = "automatic/count/" + month,
+      renewalCountKey = "automatic-renewal/count/" + month,
+      count = await tx.get(countKey),
+      pending = await tx.get("automatic/pending"),
+      renewalCount = await tx.get(renewalCountKey),
+      renewalActive = await tx.get("automatic-renewal/active");
+    check(
+      Number.isSafeInteger(count) && count > 0 && count <= 62,
+      "native_diagnostic_counter_required",
+    );
+    if (input.action === "rollback") {
+      check(
+        prior?.phase === "reviewed" && evidenceMatches(prior) && !pending &&
+          count === prior.counter && same(renewalCount, prior.renewalCounter) &&
+          same(renewalActive, prior.renewalActive) &&
+          same(health, prior.successHealth) &&
+          same(operation, prior.failedLease) &&
+          same(last, prior.failedAttempt) &&
+          same(
+            await tx.get("automatic/intent/" + scope.dispatchId),
+            prior.pending,
+          ) &&
+          await tx.get(indexKey) === scope.reviewId &&
+          await tx.get(oneRetryKey) === scope.reviewId,
+        "native_diagnostic_rollback_conflict",
+      );
+      const audit = {
+        ...prior,
+        phase: "rolled_back",
+        rolledBackAtUTC: new Date(now()).toISOString(),
+      };
+      await tx.put("automatic/pending", structuredClone(prior.pending));
+      await tx.put(key, audit);
+      // The one-retry index stays consumed even after rollback.
+      return {
+        status: "automatic_failure_review_rolled_back",
+        ...nativeDumpDiagnosticReceipt(audit),
+      };
+    }
+    check(
+      provider?.telemetryPublicationConfirmed === true &&
+        provider.diagnosticAncestorConfirmed === true &&
+        provider.telemetryCommit === scope.diagnosticRetry.telemetryCommit &&
+        provider.fixedHead === scope.fixedHead,
+      "native_diagnostic_provider_proof_required",
+    );
+    check(
+      pendingMatched(pending, scope) &&
+        pending.createdAt <= operation.startedAt &&
+        same(await tx.get("automatic/intent/" + scope.dispatchId), pending),
+      "native_diagnostic_pending_changed",
+    );
+    check(
+      !await tx.get(indexKey) && !await tx.get(oneRetryKey),
+      "native_diagnostic_retry_already_authorized",
+    );
+    const audit = {
+      format: "automatic-native-diagnostic-review-v1",
+      reviewId: scope.reviewId,
+      dispatchId: scope.dispatchId,
+      operationId: scope.operationId,
+      runId: scope.runId,
+      phase: "reviewed",
+      reviewedAtUTC: new Date(now()).toISOString(),
+      reason: scope.reason,
+      evidenceCommit: scope.evidenceCommit,
+      diagnosticRetry: structuredClone(scope.diagnosticRetry),
+      provider,
+      pending: structuredClone(pending),
+      counter: count,
+      countKey,
+      renewalCounter: renewalCount,
+      renewalActive,
+      successHealth: health,
+      failedLease: structuredClone(operation),
+      failedAttempt: structuredClone(last),
+    };
+    await tx.put(key, audit);
+    await tx.put(indexKey, scope.reviewId);
+    await tx.put(oneRetryKey, scope.reviewId);
+    await tx.delete("automatic/pending");
+    return {
+      status: "automatic_failure_reviewed_retry_not_dispatched",
+      ...nativeDumpDiagnosticReceipt(audit),
+    };
+  });
+}
