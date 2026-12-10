@@ -2,6 +2,15 @@ import { requireSafe as check } from "./http.mjs";
 import { limitedBody } from "./limited-body.mjs";
 import { nativeProfileFailureEvidence } from "./native-profile-failure-evidence.mjs";
 import {
+  NATIVE_DUMP_DIAGNOSTIC_REASON,
+  nativeDumpDiagnosticComparison,
+  nativeDumpDiagnosticEvidence,
+  nativeDumpDiagnosticJobConfirmed,
+  nativeDumpDiagnosticReceipt,
+  nativeDumpDiagnosticStatus,
+  reviewNativeDumpDiagnostic,
+} from "./native-dump-diagnostic-review.mjs";
+import {
   DATABASE_CONTEXT_FAILURE,
   databaseContextComparisonConfirmed,
   databaseContextFailureEvidence,
@@ -63,10 +72,13 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
   }
   const native = scope?.reason === "production_native_capability_drift";
   const context = scope?.reason === DATABASE_CONTEXT_FAILURE;
+  const diagnostic = scope?.reason === NATIVE_DUMP_DIAGNOSTIC_REASON;
   const acceptedFields = native
     ? [...fields, "configurationFix"]
     : context
     ? [...fields, "packagingFix"]
+    : diagnostic
+    ? [...fields, "diagnosticRetry"]
     : fields;
   check(
     scope && Object.keys(scope).length === acceptedFields.length &&
@@ -83,7 +95,7 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
       sha(scope.failedHead) && sha(scope.fixedHead) &&
       scope.failedHead !== scope.fixedHead && sha(scope.evidenceCommit) &&
       (scope.reason === "account_partition_policy_required" || native ||
-        context ||
+        context || diagnostic ||
         scope.reason === PRECLAIM_CI_REASON),
     "automatic_review_scope_rejected",
   );
@@ -95,6 +107,13 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
     "automatic_review_window_expired",
   );
   if (native) nativeProfileFailureEvidence(scope);
+  if (diagnostic) {
+    nativeDumpDiagnosticEvidence(scope);
+    check(
+      env.CAPACITY_VALIDATION_ENABLED === "false",
+      "native_diagnostic_requires_closed_capacity",
+    );
+  }
   if (context) {
     databaseContextFailureEvidence(scope);
     check(
@@ -124,6 +143,9 @@ export function automaticFailureReviewStatus(env, at = Date.now()) {
 }
 
 function receipt(audit) {
+  if (audit.format === "automatic-native-diagnostic-review-v1") {
+    return nativeDumpDiagnosticReceipt(audit);
+  }
   if (audit.format === "automatic-database-context-review-v1") {
     return databaseContextReviewReceipt(audit);
   }
@@ -170,7 +192,12 @@ export function createAutomaticFailureReview(
     let requests = 0, receivedBytes = 0;
     async function get(suffix, publicRead = false) {
       check(
-        ++requests <= (scope.reason === DATABASE_CONTEXT_FAILURE ? 4 : 3),
+        ++requests <=
+          (scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON
+            ? 5
+            : scope.reason === DATABASE_CONTEXT_FAILURE
+            ? 4
+            : 3),
         "automatic_review_github_limit",
       );
       const r = await fetcher(
@@ -232,6 +259,8 @@ export function createAutomaticFailureReview(
           ? preclaimCIJobConfirmed(job)
           : scope.reason === DATABASE_CONTEXT_FAILURE
           ? databaseContextJobConfirmed(job)
+          : scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON
+          ? nativeDumpDiagnosticJobConfirmed(job)
           : job.steps.some((s) =>
             s.name === "Claim one coordinator intent and capture" &&
             s.conclusion === "failure"
@@ -263,11 +292,42 @@ export function createAutomaticFailureReview(
         "database_context_review_ancestry_or_delta_rejected",
       );
     }
+    if (scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON) {
+      check(
+        Date.parse(run.updated_at) >=
+            Date.parse(scope.diagnosticRetry.failureRecordedAtUTC) &&
+          Date.parse(run.updated_at) <=
+            Date.parse(scope.diagnosticRetry.telemetryPublishedAtUTC),
+        "native_diagnostic_publication_predates_failure",
+      );
+      const telemetry = await get(
+        "compare/" + scope.failedHead + "..." +
+          scope.diagnosticRetry.telemetryCommit + "?per_page=1",
+        true,
+      );
+      const review = await get(
+        "compare/" + scope.diagnosticRetry.telemetryCommit + "..." +
+          scope.fixedHead + "?per_page=1",
+        true,
+      );
+      check(
+        nativeDumpDiagnosticComparison(telemetry, scope, "telemetry") &&
+          nativeDumpDiagnosticComparison(review, scope, "review"),
+        "native_diagnostic_ancestry_or_delta_rejected",
+      );
+    }
     return {
       requests,
       receivedBytes,
       runCompletedAtUTC: run.updated_at,
       fixedHead: scope.fixedHead,
+      ...(scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON
+        ? {
+          telemetryPublicationConfirmed: true,
+          diagnosticAncestorConfirmed: true,
+          telemetryCommit: scope.diagnosticRetry.telemetryCommit,
+        }
+        : {}),
       ...(scope.reason === DATABASE_CONTEXT_FAILURE
         ? {
           packagingAncestorConfirmed: true,
@@ -300,6 +360,14 @@ export function createAutomaticFailureReview(
         let target;
         if (summary.enabled && summary.reviewId === input.reviewId) {
           const s = automaticFailureReviewScope(env, now());
+          if (s.reason === NATIVE_DUMP_DIAGNOSTIC_REASON) {
+            return {
+              status: "automatic_failure_review_observed",
+              found: false,
+              reviewId: input.reviewId,
+              target: await nativeDumpDiagnosticStatus(storage, s, now()),
+            };
+          }
           if (s.reason === DATABASE_CONTEXT_FAILURE) {
             return {
               status: "automatic_failure_review_observed",
@@ -348,6 +416,18 @@ export function createAutomaticFailureReview(
       const provider = input.action === "reconcile"
         ? await github(scope)
         : undefined;
+      if (scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON) {
+        return await reviewNativeDumpDiagnostic(
+          storage,
+          input,
+          scope,
+          provider,
+          {
+            now,
+            assertScope: () => automaticFailureReviewScope(env, now()),
+          },
+        );
+      }
       if (scope.reason === PRECLAIM_CI_REASON) {
         return await reviewPreclaimCI(storage, input, scope, provider, {
           now,
