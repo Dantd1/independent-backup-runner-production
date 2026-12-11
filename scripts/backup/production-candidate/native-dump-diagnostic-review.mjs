@@ -1,3 +1,8 @@
+import {
+  approvedHistoryComparison,
+  approvedHistoryDigest,
+  approvedHistoryEvidence,
+} from "./native-dump-approved-history.mjs";
 import { requireSafe as check } from "./http.mjs";
 
 export const NATIVE_DUMP_DIAGNOSTIC_REASON = "native_dump_deadline";
@@ -45,14 +50,16 @@ const same = (a, b) => canonical(a) === canonical(b);
 // The scope is an expiring maintenance binding, not untrusted request input.
 export function nativeDumpDiagnosticEvidence(scope) {
   const p = scope.diagnosticRetry;
+  const history = p?.format === "native-dump-instrumented-retry-v2";
+  const expectedFields = history ? [...fields, "approvedHistory"] : fields;
   const failed = Date.parse(p?.failureRecordedAtUTC),
     published = Date.parse(p?.telemetryPublishedAtUTC),
     from = Date.parse(scope.fromUTC);
   check(
     scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON && p &&
-      Object.keys(p).length === fields.length &&
-      Object.keys(p).every((k) => fields.includes(k)) &&
-      p.format === "native-dump-instrumented-retry-v1" &&
+      Object.keys(p).length === expectedFields.length &&
+      Object.keys(p).every((k) => expectedFields.includes(k)) &&
+      (p.format === "native-dump-instrumented-retry-v1" || history) &&
       /^[a-f0-9]{40}$/.test(p.telemetryCommit ?? "") &&
       p.telemetryCommit === scope.evidenceCommit &&
       p.telemetryCommit !== scope.failedHead &&
@@ -64,6 +71,21 @@ export function nativeDumpDiagnosticEvidence(scope) {
       failed > 0 && failed < published && published <= from,
     "native_diagnostic_evidence_rejected",
   );
+  if (history) {
+    const proof = approvedHistoryEvidence(scope);
+    check(
+      proof.telemetryFiles.length === NATIVE_DUMP_TELEMETRY_FILES.length &&
+        proof.telemetryFiles.every((f) =>
+          NATIVE_DUMP_TELEMETRY_FILES.includes(f.filename) &&
+          f.status ===
+            (/\/(?:native-dump-telemetry\.mjs|native-dump-telemetry(?:-integration|-closure)?\.test\.mjs)$/
+                .test(f.filename)
+              ? "added"
+              : "modified")
+        ),
+      "native_approved_history_telemetry_files_rejected",
+    );
+  }
   return structuredClone(p);
 }
 
@@ -85,6 +107,9 @@ export function nativeDumpDiagnosticJobConfirmed(job) {
 }
 
 export function nativeDumpDiagnosticComparison(comparison, scope, part) {
+  if (scope.diagnosticRetry?.format === "native-dump-instrumented-retry-v2") {
+    return approvedHistoryComparison(comparison, scope, part);
+  }
   const telemetry = part === "telemetry";
   if (!telemetry && part !== "review") return false;
   const base = telemetry
@@ -184,6 +209,14 @@ export function nativeDumpDiagnosticReceipt(audit) {
     timeoutCauseKnown: false,
     automaticAttemptsAuthorized: 1,
     telemetryCommit: audit.diagnosticRetry.telemetryCommit,
+    ...(audit.diagnosticRetry.format === "native-dump-instrumented-retry-v2"
+      ? {
+        approvedHistoryConfirmed: audit.provider.approvedHistoryConfirmed,
+        approvedHistoryDigest: audit.provider.approvedHistoryDigest,
+        approvedHistoryCommitCount:
+          audit.diagnosticRetry.approvedHistory.steps.length,
+      }
+      : {}),
     instrumentedCandidateHead: audit.provider.fixedHead,
     failedOperationPreserved: true,
     budgetReservationsPreserved: true,
@@ -298,6 +331,13 @@ export async function reviewNativeDumpDiagnostic(
         provider.fixedHead === scope.fixedHead,
       "native_diagnostic_provider_proof_required",
     );
+    if (scope.diagnosticRetry.format === "native-dump-instrumented-retry-v2") {
+      check(
+        provider.approvedHistoryConfirmed === true &&
+          provider.approvedHistoryDigest === approvedHistoryDigest(scope),
+        "native_approved_history_provider_proof_required",
+      );
+    }
     check(
       pendingMatched(pending, scope) &&
         pending.createdAt <= operation.startedAt &&
