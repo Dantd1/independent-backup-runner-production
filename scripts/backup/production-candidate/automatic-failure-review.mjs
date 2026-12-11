@@ -1,6 +1,5 @@
-import { approvedHistoryDigest } from "./native-dump-approved-history.mjs";
 import { requireSafe as check } from "./http.mjs";
-import { readReviewGithubJSON } from "./automatic-review-github-body.mjs";
+import { limitedBody } from "./limited-body.mjs";
 import { reviewGithubFailure } from "./automatic-review-github-diagnostic.mjs";
 import { nativeProfileFailureEvidence } from "./native-profile-failure-evidence.mjs";
 import {
@@ -249,15 +248,14 @@ export function createAutomaticFailureReview(
           : "dedicated_token",
         http: r.status,
       });
-      const parsed = await readReviewGithubJSON(r, {
-        scope,
-        stage,
-        ordinal: requests,
-        publicRead,
-        receivedBytes,
-      });
-      receivedBytes = parsed.receivedBytes;
-      return parsed.value;
+      const bytes = await limitedBody(r, 131072);
+      receivedBytes += bytes.length;
+      check(receivedBytes <= 262144, "automatic_review_github_byte_limit");
+      try {
+        return JSON.parse(new TextDecoder().decode(bytes));
+      } catch {
+        check(false, "automatic_review_github_json_required");
+      }
     }
     const run = await get("actions/runs/" + scope.runId, "failed_run");
     check(
@@ -343,10 +341,7 @@ export function createAutomaticFailureReview(
       );
       const review = await get(
         "compare/" + scope.diagnosticRetry.telemetryCommit + "..." +
-          scope.fixedHead +
-          (scope.diagnosticRetry.format === "native-dump-instrumented-retry-v2"
-            ? "?per_page=100"
-            : "?per_page=1"),
+          scope.fixedHead + "?per_page=1",
         "review_compare",
         true,
       );
@@ -365,13 +360,6 @@ export function createAutomaticFailureReview(
         ? {
           telemetryPublicationConfirmed: true,
           diagnosticAncestorConfirmed: true,
-          ...(scope.diagnosticRetry.format ===
-              "native-dump-instrumented-retry-v2"
-            ? {
-              approvedHistoryConfirmed: true,
-              approvedHistoryDigest: approvedHistoryDigest(scope),
-            }
-            : {}),
           telemetryCommit: scope.diagnosticRetry.telemetryCommit,
         }
         : {}),
