@@ -1,4 +1,3 @@
-import { approvedHistoryDigest } from "./native-dump-approved-history.mjs";
 import { requireSafe as check } from "./http.mjs";
 import { limitedBody } from "./limited-body.mjs";
 import { reviewGithubFailure } from "./automatic-review-github-diagnostic.mjs";
@@ -342,10 +341,7 @@ export function createAutomaticFailureReview(
       );
       const review = await get(
         "compare/" + scope.diagnosticRetry.telemetryCommit + "..." +
-          scope.fixedHead +
-          (scope.diagnosticRetry.format === "native-dump-instrumented-retry-v2"
-            ? "?per_page=100"
-            : "?per_page=1"),
+          scope.fixedHead + "?per_page=1",
         "review_compare",
         true,
       );
@@ -364,13 +360,6 @@ export function createAutomaticFailureReview(
         ? {
           telemetryPublicationConfirmed: true,
           diagnosticAncestorConfirmed: true,
-          ...(scope.diagnosticRetry.format ===
-              "native-dump-instrumented-retry-v2"
-            ? {
-              approvedHistoryConfirmed: true,
-              approvedHistoryDigest: approvedHistoryDigest(scope),
-            }
-            : {}),
           telemetryCommit: scope.diagnosticRetry.telemetryCommit,
         }
         : {}),
