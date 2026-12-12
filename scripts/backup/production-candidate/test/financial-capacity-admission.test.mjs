@@ -66,7 +66,7 @@ test("small synthetic profile includes egress and both invoice-package reserves"
 });
 
 test("prior shared expenses block remaining-month admission and are never reset", () => {
-  const f = setup(1, 3000000), before = structuredClone(f);
+  const f = setup(1, 5000000), before = structuredClone(f);
   assert.throws(
     () => validateFinancialCapacityAdmission(f.policy, f.input, at),
     /financial_capacity_remaining_month_exceeds_stop/,

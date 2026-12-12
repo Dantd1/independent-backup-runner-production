@@ -254,7 +254,7 @@ for (
         break;
       case "budget":
         f.data.get("monthly-backup-budget/2026-12").observedSpendUpperMicroUSD =
-          7200000;
+          9000000;
         break;
       case "missing-binding":
         delete f.env[AUTOMATIC_R2_EXPORT_BINDINGS.production];
