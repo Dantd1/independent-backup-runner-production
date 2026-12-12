@@ -121,7 +121,10 @@ export async function createProductionRuntime(
         },
         caFile: env.PRODUCTION_DB_CA_FILE,
         binary: env.PRODUCTION_PG_DUMP,
-        timeoutMs: 600000,
+        // Production telemetry: metadata round trips took ~597 s before the
+        // first archive bytes. Keep a finite 15 min bound inside the 25 min
+        // lease; the independent lease timer still aborts earlier on expiry.
+        timeoutMs: 900000,
         onDumpTelemetry: (event) => {
           const telemetry = sanitizeNativeDumpTelemetry(event);
           if (telemetry) {

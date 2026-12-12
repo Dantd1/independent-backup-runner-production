@@ -199,6 +199,7 @@ test("selected global runtime reuses native context format and clears its protec
   });
   try {
     assert.equal(options.dumpProfile, "legacy-v1");
+    assert.equal(options.timeoutMs, 900000);
     assert.equal(options.includeRecoveryContext, true);
     assert.equal(options.connection.port, 5432);
     assert(options.connection.password.some((b) => b !== 0));

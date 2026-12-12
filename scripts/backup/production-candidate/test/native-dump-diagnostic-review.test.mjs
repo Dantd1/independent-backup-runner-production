@@ -6,6 +6,7 @@ import { createAutomaticFailureReview } from "../automatic-failure-review.mjs";
 import { createAutomaticDispatch } from "../automatic-dispatch.mjs";
 import {
   NATIVE_DUMP_DIAGNOSTIC_REASON,
+  NATIVE_DUMP_LATENCY_FIX_FILES,
   NATIVE_DUMP_DIAGNOSTIC_REVIEW_FILES,
   NATIVE_DUMP_TELEMETRY_FILES,
 } from "../native-dump-diagnostic-review.mjs";
@@ -315,6 +316,77 @@ function fixture() {
 }
 const action = (f, action = "reconcile") =>
   f.api.execute({ reviewId: f.scope.reviewId, action });
+function latencyFixture() {
+  const f = fixture(), old = f.scope.diagnosticRetry;
+  f.scope.evidenceCommit = f.scope.fixedHead;
+  f.scope.diagnosticRetry = {
+    format: "native-dump-metadata-latency-correction-v1",
+    correctionCommit: f.scope.fixedHead,
+    correctionPublishedAtUTC: old.telemetryPublishedAtUTC,
+    failureRecordedAtUTC: old.failureRecordedAtUTC,
+    previousDeadlineMs: 600000, deadlineMs: 900000, leaseMs: 1500000,
+    cleanupReserveMs: 120000, metadataCalls: 2929,
+    metadataServerTimeUpperMs: 268, firstStdoutAfterMs: 597300,
+    failedStdoutBytes: 3456405, cause: "per_function_metadata_round_trips",
+    evidenceSHA256: "e".repeat(64), automaticAttempts: 1,
+    timeoutCauseKnown: true,
+  };
+  Object.assign(f.telemetryComparison, {
+    commits: [{sha:f.scope.fixedHead,parents:[{sha:f.scope.failedHead}]}],
+    files: NATIVE_DUMP_LATENCY_FIX_FILES.map(filename => ({filename,
+      status:filename.endsWith("/test/native-dump-latency-bound.test.mjs") ? "added" : "modified"})),
+  });
+  f.bind();
+  return f;
+}
+test("known metadata latency correction uses four exact GETs, preserves money/history and rolls back without a second authorization", async () => {
+  const f = latencyFixture(), before = new Map(structuredClone([...f.data]));
+  const r = await action(f);
+  assert.equal(r.timeoutCauseKnown, true);
+  assert.equal(r.diagnosticRetryOnly, false);
+  assert.equal(r.cause, "per_function_metadata_round_trips");
+  assert.equal(r.deadlineMs, 900000);
+  assert.equal(r.automaticAttemptsAuthorized, 1);
+  assert.equal(r.captureTriggered, false);
+  assert.equal(r.renewalTriggered, false);
+  assert.equal(f.requests.length, 4);
+  preserved(f, before);
+  assert.equal((await action(f)).status, "automatic_failure_already_reviewed");
+  const undo = await action(f, "rollback");
+  assert.equal(undo.status, "automatic_failure_review_rolled_back");
+  assert.deepEqual(f.data.get("automatic/pending"), before.get("automatic/pending"));
+  await assert.rejects(action(f), /replay_rejected/);
+});
+test("known latency comparison refusal preserves the exact HTTP and stage", async () => {
+  const f=latencyFixture(), before=structuredClone([...f.data]);f.refuseAt(4,403);
+  await assert.rejects(action(f), e=>{
+    assert.equal(e.githubReadDiagnostic.stage,"deadline_correction_compare");
+    assert.equal(e.githubReadDiagnostic.http,403);assert.equal(e.githubReadDiagnostic.ordinal,4);
+    return true;
+  });
+  assert.deepEqual([...f.data],before);
+});
+for (const [field, value] of [
+  ["timeoutCauseKnown", false], ["deadlineMs", 1200000],
+  ["leaseMs", 1800000], ["cleanupReserveMs", 0], ["metadataCalls", 0],
+  ["metadataServerTimeUpperMs", 50000], ["automaticAttempts", 2],
+  ["firstStdoutAfterMs", 0], ["cause", "unknown"], ["evidenceSHA256", "invalid"],
+]) test("known latency correction refuses changed evidence: " + field, async () => {
+  const f = latencyFixture(), before = structuredClone([...f.data]);
+  f.scope.diagnosticRetry[field] = value; f.bind();
+  await assert.rejects(action(f), /native_latency_correction_evidence_rejected/);
+  assert.equal(f.requests.length, 0); assert.deepEqual([...f.data], before);
+});
+for (const change of [
+  c => c.files.push({filename:"application.mjs",status:"modified"}),
+  c => {c.files[0].status="removed";},
+  c => {c.commits[0].parents[0].sha="d".repeat(40);},
+  c => {c.files[1].filename=c.files[0].filename;},
+]) test("known latency correction rejects unapproved tree or ancestry", async () => {
+  const f=latencyFixture(), before=structuredClone([...f.data]); change(f.telemetryComparison);
+  await assert.rejects(action(f), /ancestry_or_delta_rejected/);
+  assert.deepEqual([...f.data], before);
+});
 function preserved(f, before) {
   for (const [k, v] of before) {
     if (k !== "automatic/pending") assert.deepEqual(f.data.get(k), v, k);

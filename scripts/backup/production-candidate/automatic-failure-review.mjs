@@ -7,6 +7,8 @@ import { nativeProfileFailureEvidence } from "./native-profile-failure-evidence.
 import {
   NATIVE_DUMP_DIAGNOSTIC_REASON,
   nativeDumpDiagnosticComparison,
+  nativeDumpLatencyCorrection,
+  nativeDumpLatencyComparison,
   nativeDumpDiagnosticEvidence,
   nativeDumpDiagnosticJobConfirmed,
   nativeDumpDiagnosticReceipt,
@@ -323,7 +325,19 @@ export function createAutomaticFailureReview(
         "database_context_review_ancestry_or_delta_rejected",
       );
     }
-    if (scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON) {
+    if (scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON && nativeDumpLatencyCorrection(scope)) {
+      check(
+        Date.parse(run.updated_at) >= Date.parse(scope.diagnosticRetry.failureRecordedAtUTC) &&
+          Date.parse(run.updated_at) <= Date.parse(scope.diagnosticRetry.correctionPublishedAtUTC),
+        "native_latency_correction_predates_failure",
+      );
+      const correction = await get(
+        "compare/" + scope.failedHead + "..." + scope.fixedHead + "?per_page=1",
+        "deadline_correction_compare", true,
+      );
+      check(nativeDumpLatencyComparison(correction, scope),
+        "native_latency_correction_ancestry_or_delta_rejected");
+    } else if (scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON) {
       check(
         Date.parse(run.updated_at) >=
             Date.parse(scope.diagnosticRetry.failureRecordedAtUTC) &&
@@ -357,7 +371,9 @@ export function createAutomaticFailureReview(
       receivedBytes,
       runCompletedAtUTC: run.updated_at,
       fixedHead: scope.fixedHead,
-      ...(scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON
+      ...(scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON && nativeDumpLatencyCorrection(scope)
+        ? { deadlineCorrectionConfirmed: true, correctionCommit: scope.fixedHead }
+        : scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON
         ? {
           telemetryPublicationConfirmed: true,
           diagnosticAncestorConfirmed: true,
