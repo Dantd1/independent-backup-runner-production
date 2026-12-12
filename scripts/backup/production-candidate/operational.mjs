@@ -346,6 +346,7 @@ export async function runProductionOperation(command, config, {
       maxUploadBytes: limits.maxUploadBytes - receiptReserve,
       batchOptions: execution.batchOptions,
       reserveRestore: true,
+      preDumpBudgetProbe: command === "capture" && recurringLease !== undefined,
     };
     const result = command === "seed"
       ? await seedSourceBatches(executionConfig, {

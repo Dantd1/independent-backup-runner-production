@@ -5,14 +5,17 @@ import { readReviewGithubJSON } from "./automatic-review-github-body.mjs";
 import { reviewGithubFailure } from "./automatic-review-github-diagnostic.mjs";
 import { nativeProfileFailureEvidence } from "./native-profile-failure-evidence.mjs";
 import {
+  incrementalBudgetComparison,
+  incrementalBudgetCorrection,
   NATIVE_DUMP_DIAGNOSTIC_REASON,
   nativeDumpDiagnosticComparison,
-  nativeDumpLatencyCorrection,
-  nativeDumpLatencyComparison,
   nativeDumpDiagnosticEvidence,
   nativeDumpDiagnosticJobConfirmed,
   nativeDumpDiagnosticReceipt,
   nativeDumpDiagnosticStatus,
+  nativeDumpLatencyComparison,
+  nativeDumpLatencyCorrection,
+  nativeDumpReviewReason,
   reviewNativeDumpDiagnostic,
 } from "./native-dump-diagnostic-review.mjs";
 import {
@@ -72,7 +75,7 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
   const scope = readReviewScope(env);
   const native = scope?.reason === "production_native_capability_drift";
   const context = scope?.reason === DATABASE_CONTEXT_FAILURE;
-  const diagnostic = scope?.reason === NATIVE_DUMP_DIAGNOSTIC_REASON;
+  const diagnostic = nativeDumpReviewReason(scope?.reason);
   const acceptedFields = native
     ? [...fields, "configurationFix"]
     : context
@@ -193,7 +196,7 @@ export function createAutomaticFailureReview(
     async function get(suffix, stage, publicRead = false) {
       check(
         ++requests <=
-          (scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON
+          (nativeDumpReviewReason(scope.reason)
             ? 5
             : scope.reason === DATABASE_CONTEXT_FAILURE
             ? 4
@@ -291,7 +294,7 @@ export function createAutomaticFailureReview(
           ? preclaimCIJobConfirmed(job)
           : scope.reason === DATABASE_CONTEXT_FAILURE
           ? databaseContextJobConfirmed(job)
-          : scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON
+          : nativeDumpReviewReason(scope.reason)
           ? nativeDumpDiagnosticJobConfirmed(job)
           : job.steps.some((s) =>
             s.name === "Claim one coordinator intent and capture" &&
@@ -325,19 +328,43 @@ export function createAutomaticFailureReview(
         "database_context_review_ancestry_or_delta_rejected",
       );
     }
-    if (scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON && nativeDumpLatencyCorrection(scope)) {
+    if (incrementalBudgetCorrection(scope)) {
       check(
-        Date.parse(run.updated_at) >= Date.parse(scope.diagnosticRetry.failureRecordedAtUTC) &&
-          Date.parse(run.updated_at) <= Date.parse(scope.diagnosticRetry.correctionPublishedAtUTC),
+        Date.parse(run.updated_at) >=
+            Date.parse(scope.diagnosticRetry.failureRecordedAtUTC) &&
+          Date.parse(run.updated_at) <=
+            Date.parse(scope.diagnosticRetry.correctionPublishedAtUTC),
+        "incremental_budget_correction_predates_failure",
+      );
+      const correction = await get(
+        "compare/" + scope.failedHead + "..." + scope.fixedHead + "?per_page=1",
+        "budget_correction_compare",
+        true,
+      );
+      check(
+        incrementalBudgetComparison(correction, scope),
+        "incremental_budget_correction_ancestry_or_delta_rejected",
+      );
+    } else if (
+      nativeDumpReviewReason(scope.reason) && nativeDumpLatencyCorrection(scope)
+    ) {
+      check(
+        Date.parse(run.updated_at) >=
+            Date.parse(scope.diagnosticRetry.failureRecordedAtUTC) &&
+          Date.parse(run.updated_at) <=
+            Date.parse(scope.diagnosticRetry.correctionPublishedAtUTC),
         "native_latency_correction_predates_failure",
       );
       const correction = await get(
         "compare/" + scope.failedHead + "..." + scope.fixedHead + "?per_page=1",
-        "deadline_correction_compare", true,
+        "deadline_correction_compare",
+        true,
       );
-      check(nativeDumpLatencyComparison(correction, scope),
-        "native_latency_correction_ancestry_or_delta_rejected");
-    } else if (scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON) {
+      check(
+        nativeDumpLatencyComparison(correction, scope),
+        "native_latency_correction_ancestry_or_delta_rejected",
+      );
+    } else if (nativeDumpReviewReason(scope.reason)) {
       check(
         Date.parse(run.updated_at) >=
             Date.parse(scope.diagnosticRetry.failureRecordedAtUTC) &&
@@ -371,9 +398,15 @@ export function createAutomaticFailureReview(
       receivedBytes,
       runCompletedAtUTC: run.updated_at,
       fixedHead: scope.fixedHead,
-      ...(scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON && nativeDumpLatencyCorrection(scope)
-        ? { deadlineCorrectionConfirmed: true, correctionCommit: scope.fixedHead }
-        : scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON
+      ...(incrementalBudgetCorrection(scope)
+        ? { budgetCorrectionConfirmed: true, correctionCommit: scope.fixedHead }
+        : nativeDumpReviewReason(scope.reason) &&
+            nativeDumpLatencyCorrection(scope)
+        ? {
+          deadlineCorrectionConfirmed: true,
+          correctionCommit: scope.fixedHead,
+        }
+        : nativeDumpReviewReason(scope.reason)
         ? {
           telemetryPublicationConfirmed: true,
           diagnosticAncestorConfirmed: true,
@@ -437,7 +470,7 @@ export function createAutomaticFailureReview(
         );
         check(
           scope.reviewId === input.reviewId &&
-            scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON,
+            nativeDumpReviewReason(scope.reason),
           "automatic_diagnostic_identity_rejected",
         );
         if (input.action === "status") {
@@ -507,7 +540,7 @@ export function createAutomaticFailureReview(
         let target;
         if (summary.enabled && summary.reviewId === input.reviewId) {
           const s = automaticFailureReviewScope(env, now());
-          if (s.reason === NATIVE_DUMP_DIAGNOSTIC_REASON) {
+          if (nativeDumpReviewReason(s.reason)) {
             return {
               status: "automatic_failure_review_observed",
               found: false,
@@ -563,7 +596,7 @@ export function createAutomaticFailureReview(
       const provider = input.action === "reconcile"
         ? await github(scope)
         : undefined;
-      if (scope.reason === NATIVE_DUMP_DIAGNOSTIC_REASON) {
+      if (nativeDumpReviewReason(scope.reason)) {
         return await reviewNativeDumpDiagnostic(
           storage,
           input,

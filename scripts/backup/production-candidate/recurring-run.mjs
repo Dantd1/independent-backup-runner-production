@@ -8,6 +8,7 @@ import { consumerOperationId } from "./consumer-cutover.mjs";
 import { productionContract } from "./policy.mjs";
 import { prepareAutomaticInput } from "./automatic-input.mjs";
 import { sanitizeNativeDumpTelemetry } from "./native-dump-telemetry.mjs";
+import { sanitizeIncrementalBudgetDiagnostic } from "./incremental-budget-diagnostic.mjs";
 let client, key, receipt;
 try {
   const [mode = "plan", file, receiptFile] = process.argv.slice(2);
@@ -82,10 +83,16 @@ try {
   }
 } catch (error) {
   const diagnostic = sanitizeNativeDumpTelemetry(error.nativeDumpTelemetry);
+  const budgetDiagnostic = sanitizeIncrementalBudgetDiagnostic(
+    error.incrementalBudgetDiagnostic,
+  );
   if (receipt) {
     await receipt.writeFile(
       JSON.stringify({
         status: "leased_capture_failed",
+        ...(budgetDiagnostic
+          ? { incrementalBudgetDiagnostic: budgetDiagnostic }
+          : {}),
         ...(diagnostic ? { nativeDumpTelemetry: diagnostic } : {}),
         code: /^[a-z_]{1,100}$/.test(error.safeCode || "")
           ? error.safeCode
@@ -97,6 +104,9 @@ try {
   console.log(
     JSON.stringify({
       status: "recurring_capture_blocked",
+      ...(budgetDiagnostic
+        ? { incrementalBudgetDiagnostic: budgetDiagnostic }
+        : {}),
       ...(diagnostic ? { nativeDumpTelemetry: diagnostic } : {}),
       code: /^[a-z_]{1,100}$/.test(error.safeCode || "")
         ? error.safeCode

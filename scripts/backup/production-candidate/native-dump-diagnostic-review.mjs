@@ -6,6 +6,89 @@ import {
 import { requireSafe as check } from "./http.mjs";
 
 export const NATIVE_DUMP_DIAGNOSTIC_REASON = "native_dump_deadline";
+export const INCREMENTAL_BUDGET_REASON =
+  "incremental_execution_budget_rejected";
+export const nativeDumpReviewReason = (reason) =>
+  [NATIVE_DUMP_DIAGNOSTIC_REASON, INCREMENTAL_BUDGET_REASON].includes(reason);
+export const incrementalBudgetCorrection = (scope) =>
+  scope.diagnosticRetry?.format === "incremental-class-allowance-correction-v1";
+export const INCREMENTAL_BUDGET_FIX_FILES = Object.freeze([
+  "shared-capacity-plan.mjs",
+  "incremental.mjs",
+  "operational.mjs",
+  "recurring-run.mjs",
+  "incremental-budget-diagnostic.mjs",
+  "native-dump-diagnostic-review.mjs",
+  "automatic-failure-review.mjs",
+  "automatic-review-github-diagnostic.mjs",
+  "test/incremental-budget-diagnostic.test.mjs",
+  "test/native-dump-diagnostic-review.test.mjs",
+].map((name) => "scripts/backup/production-candidate/" + name));
+export function incrementalBudgetEvidence(scope) {
+  const p = scope.diagnosticRetry,
+    fields = [
+      "format",
+      "correctionCommit",
+      "correctionPublishedAtUTC",
+      "failureRecordedAtUTC",
+      "previousClassB",
+      "nextClassB",
+      "operationRemainingClassB",
+      "historicalPackCount",
+      "historicalMinimumWithRestoreClassB",
+      "nativeDumpBytes",
+      "nativeDumpElapsedMs",
+      "nativeDumpCompletedAtUTC",
+      "evidenceSHA256",
+      "automaticAttempts",
+      "otherBudgetCriteriaUnconfirmed",
+    ];
+  const completed = Date.parse(p?.nativeDumpCompletedAtUTC),
+    failed = Date.parse(p?.failureRecordedAtUTC),
+    published = Date.parse(p?.correctionPublishedAtUTC),
+    from = Date.parse(scope.fromUTC);
+  check(
+    scope.reason === INCREMENTAL_BUDGET_REASON && p &&
+      incrementalBudgetCorrection(scope) &&
+      Object.keys(p).length === fields.length &&
+      Object.keys(p).every((k) => fields.includes(k)) &&
+      p.correctionCommit === scope.fixedHead &&
+      p.correctionCommit === scope.evidenceCommit &&
+      /^[a-f0-9]{40}$/.test(p.correctionCommit ?? "") &&
+      p.correctionCommit !== scope.failedHead && p.previousClassB === 128 &&
+      p.nextClassB === 512 && p.operationRemainingClassB === 1024 &&
+      p.historicalPackCount === 66 &&
+      p.historicalMinimumWithRestoreClassB === 201 &&
+      p.nativeDumpBytes === 12241503 && p.nativeDumpElapsedMs === 582650 &&
+      /^[a-f0-9]{64}$/.test(p.evidenceSHA256 ?? "") &&
+      p.automaticAttempts === 1 && p.otherBudgetCriteriaUnconfirmed === true &&
+      [completed, failed, published, from].every(Number.isFinite) &&
+      completed > 0 && completed < failed && failed < published &&
+      published <= from,
+    "incremental_budget_correction_evidence_rejected",
+  );
+  return structuredClone(p);
+}
+export function incrementalBudgetComparison(c, scope) {
+  const commit = c?.commits?.[0],
+    files = c?.files,
+    added = [
+      "/incremental-budget-diagnostic.mjs",
+      "/test/incremental-budget-diagnostic.test.mjs",
+    ];
+  return c?.status === "ahead" && c.behind_by === 0 && c.ahead_by === 1 &&
+    c.total_commits === 1 && c.base_commit?.sha === scope.failedHead &&
+    c.merge_base_commit?.sha === scope.failedHead && c.commits?.length === 1 &&
+    commit.sha === scope.fixedHead && commit.parents?.length === 1 &&
+    commit.parents[0].sha === scope.failedHead && Array.isArray(files) &&
+    files.length === INCREMENTAL_BUDGET_FIX_FILES.length &&
+    new Set(files.map((f) => f.filename)).size === files.length &&
+    files.every((f) =>
+      INCREMENTAL_BUDGET_FIX_FILES.includes(f.filename) &&
+      f.status ===
+        (added.some((x) => f.filename.endsWith(x)) ? "added" : "modified")
+    );
+}
 export const NATIVE_DUMP_LATENCY_FIX_FILES = Object.freeze([
   "operational.mjs",
   "test/operational.test.mjs",
@@ -16,15 +99,27 @@ export const NATIVE_DUMP_LATENCY_FIX_FILES = Object.freeze([
   "test/native-dump-latency-bound.test.mjs",
 ].map((name) => "scripts/backup/production-candidate/" + name));
 export const nativeDumpLatencyCorrection = (scope) =>
-  scope.diagnosticRetry?.format === "native-dump-metadata-latency-correction-v1";
+  scope.diagnosticRetry?.format ===
+    "native-dump-metadata-latency-correction-v1";
 export function nativeDumpLatencyEvidence(scope) {
   const p = scope.diagnosticRetry;
   const expected = [
-    "format", "correctionCommit", "correctionPublishedAtUTC",
-    "failureRecordedAtUTC", "previousDeadlineMs", "deadlineMs", "leaseMs",
-    "cleanupReserveMs", "metadataCalls", "metadataServerTimeUpperMs",
-    "firstStdoutAfterMs", "failedStdoutBytes", "cause", "evidenceSHA256",
-    "automaticAttempts", "timeoutCauseKnown",
+    "format",
+    "correctionCommit",
+    "correctionPublishedAtUTC",
+    "failureRecordedAtUTC",
+    "previousDeadlineMs",
+    "deadlineMs",
+    "leaseMs",
+    "cleanupReserveMs",
+    "metadataCalls",
+    "metadataServerTimeUpperMs",
+    "firstStdoutAfterMs",
+    "failedStdoutBytes",
+    "cause",
+    "evidenceSHA256",
+    "automaticAttempts",
+    "timeoutCauseKnown",
   ];
   const failed = Date.parse(p?.failureRecordedAtUTC),
     published = Date.parse(p?.correctionPublishedAtUTC),
@@ -60,11 +155,16 @@ export function nativeDumpLatencyComparison(comparison, scope) {
     comparison.merge_base_commit?.sha === scope.failedHead &&
     comparison.commits?.length === 1 && c.sha === scope.fixedHead &&
     c.parents?.length === 1 && c.parents[0].sha === scope.failedHead &&
-    Array.isArray(files) && files.length === NATIVE_DUMP_LATENCY_FIX_FILES.length &&
+    Array.isArray(files) &&
+    files.length === NATIVE_DUMP_LATENCY_FIX_FILES.length &&
     new Set(files.map((f) => f.filename)).size === files.length &&
-    files.every((f) => NATIVE_DUMP_LATENCY_FIX_FILES.includes(f.filename) &&
-      f.status === (f.filename.endsWith("/test/native-dump-latency-bound.test.mjs")
-        ? "added" : "modified"));
+    files.every((f) =>
+      NATIVE_DUMP_LATENCY_FIX_FILES.includes(f.filename) &&
+      f.status ===
+        (f.filename.endsWith("/test/native-dump-latency-bound.test.mjs")
+          ? "added"
+          : "modified")
+    );
 }
 export const NATIVE_DUMP_TELEMETRY_FILES = Object.freeze([
   "native-dump-telemetry.mjs",
@@ -109,7 +209,12 @@ const same = (a, b) => canonical(a) === canonical(b);
 // This is explicitly a diagnostic retry, never evidence that the dump was fixed.
 // The scope is an expiring maintenance binding, not untrusted request input.
 export function nativeDumpDiagnosticEvidence(scope) {
-  if (nativeDumpLatencyCorrection(scope)) return nativeDumpLatencyEvidence(scope);
+  if (incrementalBudgetCorrection(scope)) {
+    return incrementalBudgetEvidence(scope);
+  }
+  if (nativeDumpLatencyCorrection(scope)) {
+    return nativeDumpLatencyEvidence(scope);
+  }
   const p = scope.diagnosticRetry;
   const history = p?.format === "native-dump-instrumented-retry-v2";
   const expectedFields = history ? [...fields, "approvedHistory"] : fields;
@@ -207,7 +312,7 @@ export function nativeDumpDiagnosticComparison(comparison, scope, part) {
 function matched(active, operation, last, scope, at) {
   return active?.operationId === scope.operationId &&
     active.phase === "failed" &&
-    active.reason === NATIVE_DUMP_DIAGNOSTIC_REASON &&
+    active.reason === scope.reason &&
     same(active, operation) &&
     operation.projectRef === scope.projectRef &&
     operation.repository === scope.repository &&
@@ -219,7 +324,7 @@ function matched(active, operation, last, scope, at) {
     operation.sourceRequests <= operation.maxSourceRequests &&
     Number.isSafeInteger(operation.startedAt) && operation.startedAt > 0 &&
     last?.operationId === scope.operationId && last.phase === "failed" &&
-    last.reason === NATIVE_DUMP_DIAGNOSTIC_REASON &&
+    last.reason === scope.reason &&
     Number.isSafeInteger(last.at) &&
     operation.startedAt <= last.at && last.at <= at &&
     last.at === Date.parse(scope.diagnosticRetry.failureRecordedAtUTC);
@@ -250,6 +355,9 @@ export async function nativeDumpDiagnosticStatus(storage, scope, at) {
       await storage.get(retryKey(scope)),
     ),
     timeoutCauseKnown: nativeDumpLatencyCorrection(scope),
+    ...(incrementalBudgetCorrection(scope)
+      ? { knownAllowanceMismatch: true, otherBudgetCriteriaUnconfirmed: true }
+      : {}),
     providerVerificationRequired: true,
     stateChanged: false,
   };
@@ -266,15 +374,28 @@ export function nativeDumpDiagnosticReceipt(audit) {
     ...(audit.rolledBackAtUTC
       ? { rolledBackAtUTC: audit.rolledBackAtUTC }
       : {}),
-    diagnosticRetryOnly: !nativeDumpLatencyCorrection(audit),
+    diagnosticRetryOnly: !nativeDumpLatencyCorrection(audit) &&
+      !incrementalBudgetCorrection(audit),
     timeoutCauseKnown: nativeDumpLatencyCorrection(audit),
     automaticAttemptsAuthorized: 1,
-    ...(nativeDumpLatencyCorrection(audit)
-      ? { correctionCommit: audit.diagnosticRetry.correctionCommit,
+    ...(incrementalBudgetCorrection(audit)
+      ? {
+        correctionCommit: audit.diagnosticRetry.correctionCommit,
+        knownAllowanceMismatch: true,
+        otherBudgetCriteriaUnconfirmed: true,
+        previousClassB: 128,
+        nextClassB: 512,
+        nativeDumpCompleted: true,
+        evidenceSHA256: audit.diagnosticRetry.evidenceSHA256,
+      }
+      : nativeDumpLatencyCorrection(audit)
+      ? {
+        correctionCommit: audit.diagnosticRetry.correctionCommit,
         cause: audit.diagnosticRetry.cause,
         evidenceSHA256: audit.diagnosticRetry.evidenceSHA256,
         previousDeadlineMs: audit.diagnosticRetry.previousDeadlineMs,
-        deadlineMs: audit.diagnosticRetry.deadlineMs }
+        deadlineMs: audit.diagnosticRetry.deadlineMs,
+      }
       : { telemetryCommit: audit.diagnosticRetry.telemetryCommit }),
     ...(audit.diagnosticRetry.format === "native-dump-instrumented-retry-v2"
       ? {
@@ -392,7 +513,10 @@ export async function reviewNativeDumpDiagnostic(
       };
     }
     check(
-      (nativeDumpLatencyCorrection(scope)
+      (incrementalBudgetCorrection(scope)
+        ? provider?.budgetCorrectionConfirmed === true &&
+          provider.correctionCommit === scope.diagnosticRetry.correctionCommit
+        : nativeDumpLatencyCorrection(scope)
         ? provider?.deadlineCorrectionConfirmed === true &&
           provider.correctionCommit === scope.diagnosticRetry.correctionCommit
         : provider?.telemetryPublicationConfirmed === true &&

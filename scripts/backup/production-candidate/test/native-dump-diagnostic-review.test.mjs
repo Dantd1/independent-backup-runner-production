@@ -5,9 +5,11 @@ import assert from "node:assert/strict";
 import { createAutomaticFailureReview } from "../automatic-failure-review.mjs";
 import { createAutomaticDispatch } from "../automatic-dispatch.mjs";
 import {
+  INCREMENTAL_BUDGET_FIX_FILES,
+  INCREMENTAL_BUDGET_REASON,
   NATIVE_DUMP_DIAGNOSTIC_REASON,
-  NATIVE_DUMP_LATENCY_FIX_FILES,
   NATIVE_DUMP_DIAGNOSTIC_REVIEW_FILES,
+  NATIVE_DUMP_LATENCY_FIX_FILES,
   NATIVE_DUMP_TELEMETRY_FILES,
 } from "../native-dump-diagnostic-review.mjs";
 
@@ -324,17 +326,30 @@ function latencyFixture() {
     correctionCommit: f.scope.fixedHead,
     correctionPublishedAtUTC: old.telemetryPublishedAtUTC,
     failureRecordedAtUTC: old.failureRecordedAtUTC,
-    previousDeadlineMs: 600000, deadlineMs: 900000, leaseMs: 1500000,
-    cleanupReserveMs: 120000, metadataCalls: 2929,
-    metadataServerTimeUpperMs: 268, firstStdoutAfterMs: 597300,
-    failedStdoutBytes: 3456405, cause: "per_function_metadata_round_trips",
-    evidenceSHA256: "e".repeat(64), automaticAttempts: 1,
+    previousDeadlineMs: 600000,
+    deadlineMs: 900000,
+    leaseMs: 1500000,
+    cleanupReserveMs: 120000,
+    metadataCalls: 2929,
+    metadataServerTimeUpperMs: 268,
+    firstStdoutAfterMs: 597300,
+    failedStdoutBytes: 3456405,
+    cause: "per_function_metadata_round_trips",
+    evidenceSHA256: "e".repeat(64),
+    automaticAttempts: 1,
     timeoutCauseKnown: true,
   };
   Object.assign(f.telemetryComparison, {
-    commits: [{sha:f.scope.fixedHead,parents:[{sha:f.scope.failedHead}]}],
-    files: NATIVE_DUMP_LATENCY_FIX_FILES.map(filename => ({filename,
-      status:filename.endsWith("/test/native-dump-latency-bound.test.mjs") ? "added" : "modified"})),
+    commits: [{
+      sha: f.scope.fixedHead,
+      parents: [{ sha: f.scope.failedHead }],
+    }],
+    files: NATIVE_DUMP_LATENCY_FIX_FILES.map((filename) => ({
+      filename,
+      status: filename.endsWith("/test/native-dump-latency-bound.test.mjs")
+        ? "added"
+        : "modified",
+    })),
   });
   f.bind();
   return f;
@@ -354,44 +369,180 @@ test("known metadata latency correction uses four exact GETs, preserves money/hi
   assert.equal((await action(f)).status, "automatic_failure_already_reviewed");
   const undo = await action(f, "rollback");
   assert.equal(undo.status, "automatic_failure_review_rolled_back");
-  assert.deepEqual(f.data.get("automatic/pending"), before.get("automatic/pending"));
+  assert.deepEqual(
+    f.data.get("automatic/pending"),
+    before.get("automatic/pending"),
+  );
   await assert.rejects(action(f), /replay_rejected/);
 });
 test("known latency comparison refusal preserves the exact HTTP and stage", async () => {
-  const f=latencyFixture(), before=structuredClone([...f.data]);f.refuseAt(4,403);
-  await assert.rejects(action(f), e=>{
-    assert.equal(e.githubReadDiagnostic.stage,"deadline_correction_compare");
-    assert.equal(e.githubReadDiagnostic.http,403);assert.equal(e.githubReadDiagnostic.ordinal,4);
+  const f = latencyFixture(), before = structuredClone([...f.data]);
+  f.refuseAt(4, 403);
+  await assert.rejects(action(f), (e) => {
+    assert.equal(e.githubReadDiagnostic.stage, "deadline_correction_compare");
+    assert.equal(e.githubReadDiagnostic.http, 403);
+    assert.equal(e.githubReadDiagnostic.ordinal, 4);
     return true;
   });
-  assert.deepEqual([...f.data],before);
-});
-for (const [field, value] of [
-  ["timeoutCauseKnown", false], ["deadlineMs", 1200000],
-  ["leaseMs", 1800000], ["cleanupReserveMs", 0], ["metadataCalls", 0],
-  ["metadataServerTimeUpperMs", 50000], ["automaticAttempts", 2],
-  ["firstStdoutAfterMs", 0], ["cause", "unknown"], ["evidenceSHA256", "invalid"],
-]) test("known latency correction refuses changed evidence: " + field, async () => {
-  const f = latencyFixture(), before = structuredClone([...f.data]);
-  f.scope.diagnosticRetry[field] = value; f.bind();
-  await assert.rejects(action(f), /native_latency_correction_evidence_rejected/);
-  assert.equal(f.requests.length, 0); assert.deepEqual([...f.data], before);
-});
-for (const change of [
-  c => c.files.push({filename:"application.mjs",status:"modified"}),
-  c => {c.files[0].status="removed";},
-  c => {c.commits[0].parents[0].sha="d".repeat(40);},
-  c => {c.files[1].filename=c.files[0].filename;},
-]) test("known latency correction rejects unapproved tree or ancestry", async () => {
-  const f=latencyFixture(), before=structuredClone([...f.data]); change(f.telemetryComparison);
-  await assert.rejects(action(f), /ancestry_or_delta_rejected/);
   assert.deepEqual([...f.data], before);
 });
+for (
+  const [field, value] of [
+    ["timeoutCauseKnown", false],
+    ["deadlineMs", 1200000],
+    ["leaseMs", 1800000],
+    ["cleanupReserveMs", 0],
+    ["metadataCalls", 0],
+    ["metadataServerTimeUpperMs", 50000],
+    ["automaticAttempts", 2],
+    ["firstStdoutAfterMs", 0],
+    ["cause", "unknown"],
+    ["evidenceSHA256", "invalid"],
+  ]
+) {
+  test(
+    "known latency correction refuses changed evidence: " + field,
+    async () => {
+      const f = latencyFixture(), before = structuredClone([...f.data]);
+      f.scope.diagnosticRetry[field] = value;
+      f.bind();
+      await assert.rejects(
+        action(f),
+        /native_latency_correction_evidence_rejected/,
+      );
+      assert.equal(f.requests.length, 0);
+      assert.deepEqual([...f.data], before);
+    },
+  );
+}
+for (
+  const change of [
+    (c) => c.files.push({ filename: "application.mjs", status: "modified" }),
+    (c) => {
+      c.files[0].status = "removed";
+    },
+    (c) => {
+      c.commits[0].parents[0].sha = "d".repeat(40);
+    },
+    (c) => {
+      c.files[1].filename = c.files[0].filename;
+    },
+  ]
+) {
+  test("known latency correction rejects unapproved tree or ancestry", async () => {
+    const f = latencyFixture(), before = structuredClone([...f.data]);
+    change(f.telemetryComparison);
+    await assert.rejects(action(f), /ancestry_or_delta_rejected/);
+    assert.deepEqual([...f.data], before);
+  });
+}
 function preserved(f, before) {
   for (const [k, v] of before) {
     if (k !== "automatic/pending") assert.deepEqual(f.data.get(k), v, k);
   }
 }
+
+function budgetFixture() {
+  const f = latencyFixture(), old = f.scope.diagnosticRetry;
+  f.scope.reason = INCREMENTAL_BUDGET_REASON;
+  for (
+    const key of [
+      "active-operation",
+      "operation/" + f.scope.operationId,
+      "last-attempt",
+    ]
+  ) {
+    const v = f.data.get(key);
+    v.reason = INCREMENTAL_BUDGET_REASON;
+  }
+  f.scope.diagnosticRetry = {
+    format: "incremental-class-allowance-correction-v1",
+    correctionCommit: f.scope.fixedHead,
+    correctionPublishedAtUTC: old.correctionPublishedAtUTC,
+    failureRecordedAtUTC: old.failureRecordedAtUTC,
+    previousClassB: 128,
+    nextClassB: 512,
+    operationRemainingClassB: 1024,
+    historicalPackCount: 66,
+    historicalMinimumWithRestoreClassB: 201,
+    nativeDumpBytes: 12241503,
+    nativeDumpElapsedMs: 582650,
+    nativeDumpCompletedAtUTC: new Date(
+      Date.parse(old.failureRecordedAtUTC) - 5000,
+    ).toISOString(),
+    evidenceSHA256: "f".repeat(64),
+    automaticAttempts: 1,
+    otherBudgetCriteriaUnconfirmed: true,
+  };
+  f.telemetryComparison.files = INCREMENTAL_BUDGET_FIX_FILES.map(
+    (filename) => ({
+      filename,
+      status: [
+          "/incremental-budget-diagnostic.mjs",
+          "/test/incremental-budget-diagnostic.test.mjs",
+        ].some((x) => filename.endsWith(x))
+        ? "added"
+        : "modified",
+    }),
+  );
+  f.bind();
+  return f;
+}
+test("class allowance correction reviews one exact failed intent, preserves uncertainty and all spent funds, with inversion", async () => {
+  const f = budgetFixture(), before = new Map(structuredClone([...f.data]));
+  const r = await action(f);
+  assert.equal(r.knownAllowanceMismatch, true);
+  assert.equal(r.otherBudgetCriteriaUnconfirmed, true);
+  assert.equal(r.previousClassB, 128);
+  assert.equal(r.nextClassB, 512);
+  assert.equal(r.nativeDumpCompleted, true);
+  assert.equal(r.automaticAttemptsAuthorized, 1);
+  assert.equal(r.captureTriggered, false);
+  assert.equal(f.requests.length, 4);
+  preserved(f, before);
+  assert.equal((await action(f)).status, "automatic_failure_already_reviewed");
+  assert.equal((await action(f, "rollback")).phase, "rolled_back");
+  assert.deepEqual(
+    f.data.get("automatic/pending"),
+    before.get("automatic/pending"),
+  );
+  await assert.rejects(action(f), /replay_rejected/);
+});
+for (
+  const [field, value] of [
+    ["nextClassB", 1024],
+    ["historicalPackCount", 0],
+    ["automaticAttempts", 2],
+    ["otherBudgetCriteriaUnconfirmed", false],
+    ["nativeDumpBytes", 0],
+    ["operationRemainingClassB", 200],
+  ]
+) {
+  test("class allowance proof rejects changed evidence " + field, async () => {
+    const f = budgetFixture(), before = structuredClone([...f.data]);
+    f.scope.diagnosticRetry[field] = value;
+    f.bind();
+    await assert.rejects(
+      action(f),
+      /incremental_budget_correction_evidence_rejected/,
+    );
+    assert.equal(f.requests.length, 0);
+    assert.deepEqual([...f.data], before);
+  });
+}
+test("class allowance comparison rejects omitted files and records the precise refused GET", async () => {
+  const f = budgetFixture(), before = structuredClone([...f.data]);
+  f.telemetryComparison.files.pop();
+  await assert.rejects(action(f), /ancestry_or_delta_rejected/);
+  assert.deepEqual([...f.data], before);
+  const g = budgetFixture();
+  g.refuseAt(4, 403);
+  await assert.rejects(action(g), (e) => {
+    assert.equal(e.githubReadDiagnostic.stage, "budget_correction_compare");
+    assert.equal(e.githubReadDiagnostic.http, 403);
+    return true;
+  });
+});
 
 for (
   const [offset, stage] of [

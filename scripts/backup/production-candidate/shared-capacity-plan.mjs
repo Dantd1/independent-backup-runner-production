@@ -334,7 +334,9 @@ export function consolidateSharedCapacity(
         inventoryComplete: true,
         fileBodiesRead: false,
         remaining: { classB: 1024, classC: 1024 },
-        planned: { classB: 128, classC: 128 },
+        // Operation allowance, not a provider balance: the real 66-pack catalog
+        // requires >200 B reads when retaining the existing restore reserve.
+        planned: { classB: 512, classC: 128 },
         operationAllowancesNotProviderBalances: true,
       }
       : {
