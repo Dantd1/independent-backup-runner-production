@@ -239,8 +239,16 @@ function fixture() {
     assert(u.pathname.startsWith("/repos/" + scope.repository + "/"));
     requests.push(u.pathname);
     if (u.pathname.includes("/compare/")) {
-      assert.equal(options.headers.Authorization, undefined);
-      assert.equal(u.search, "?per_page=1");
+      if (
+        scope.diagnosticRetry?.format ===
+          "incremental-class-allowance-correction-v2"
+      ) {
+        assert(options.headers.Authorization.startsWith("Bearer synthetic-"));
+        assert.equal(u.search, "?per_page=2");
+      } else {
+        assert.equal(options.headers.Authorization, undefined);
+        assert.equal(u.search, "?per_page=1");
+      }
       if (expire) at += 21 * 60000;
       race?.();
     } else {assert(
@@ -487,6 +495,83 @@ function budgetFixture() {
   );
   f.bind();
   return f;
+}
+function authenticatedBudgetFixture() {
+  const f = budgetFixture();
+  f.scope.diagnosticRetry.format = "incremental-class-allowance-correction-v2";
+  f.scope.diagnosticRetry.intermediateCommit = "b".repeat(40);
+  Object.assign(f.telemetryComparison, {
+    ahead_by: 2,
+    total_commits: 2,
+    commits: [
+      { sha: "b".repeat(40), parents: [{ sha: f.scope.failedHead }] },
+      { sha: f.scope.fixedHead, parents: [{ sha: "b".repeat(40) }] },
+    ],
+  });
+  f.bind();
+  return f;
+}
+test("authenticated budget proof keeps the exact two-commit ten-file chain and funds, with inversion", async () => {
+  const f = authenticatedBudgetFixture(),
+    before = new Map(structuredClone([...f.data]));
+  const r = await action(f);
+  assert.equal(r.knownAllowanceMismatch, true);
+  assert.equal(r.captureTriggered, false);
+  assert.equal(f.requests.length, 4);
+  preserved(f, before);
+  assert.equal((await action(f, "rollback")).phase, "rolled_back");
+  assert.deepEqual(
+    f.data.get("automatic/pending"),
+    before.get("automatic/pending"),
+  );
+});
+for (
+  const change of [
+    (f) => f.telemetryComparison.commits.shift(),
+    (f) => f.telemetryComparison.commits.reverse(),
+    (f) => f.telemetryComparison.commits[1].parents[0].sha = f.scope.failedHead,
+    (f) =>
+      f.telemetryComparison.commits[0].parents.push({ sha: "e".repeat(40) }),
+    (f) =>
+      f.telemetryComparison.files.push({
+        filename: "unexpected.mjs",
+        status: "modified",
+      }),
+    (f) => f.telemetryComparison.files.pop(),
+    (f) => f.telemetryComparison.ahead_by = 3,
+  ]
+) {
+  test(
+    "authenticated budget proof refuses altered ancestry or file delta " +
+      String(change),
+    async () => {
+      const f = authenticatedBudgetFixture(),
+        before = structuredClone([...f.data]);
+      change(f);
+      await assert.rejects(action(f), /ancestry_or_delta_rejected/);
+      assert.deepEqual([...f.data], before);
+    },
+  );
+}
+for (const http of [401, 403, 404, 429, 500, 302]) {
+  test(
+    "authenticated compare preserves fixed GET stage and HTTP " + http,
+    async () => {
+      const f = authenticatedBudgetFixture(),
+        before = structuredClone([...f.data]);
+      f.refuseAt(4, http);
+      await assert.rejects(action(f), (e) => {
+        assert.equal(
+          e.githubReadDiagnostic.stage,
+          "budget_correction_compare_authenticated",
+        );
+        assert.equal(e.githubReadDiagnostic.credentialMode, "dedicated_token");
+        assert.equal(e.githubReadDiagnostic.http, http);
+        return true;
+      });
+      assert.deepEqual([...f.data], before);
+    },
+  );
 }
 test("class allowance correction reviews one exact failed intent, preserves uncertainty and all spent funds, with inversion", async () => {
   const f = budgetFixture(), before = new Map(structuredClone([...f.data]));

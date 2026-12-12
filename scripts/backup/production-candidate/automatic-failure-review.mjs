@@ -336,10 +336,15 @@ export function createAutomaticFailureReview(
             Date.parse(scope.diagnosticRetry.correctionPublishedAtUTC),
         "incremental_budget_correction_predates_failure",
       );
+      const authenticated = scope.diagnosticRetry.format ===
+        "incremental-class-allowance-correction-v2";
       const correction = await get(
-        "compare/" + scope.failedHead + "..." + scope.fixedHead + "?per_page=1",
-        "budget_correction_compare",
-        true,
+        "compare/" + scope.failedHead + "..." + scope.fixedHead +
+          (authenticated ? "?per_page=2" : "?per_page=1"),
+        authenticated
+          ? "budget_correction_compare_authenticated"
+          : "budget_correction_compare",
+        !authenticated,
       );
       check(
         incrementalBudgetComparison(correction, scope),

@@ -11,7 +11,10 @@ export const INCREMENTAL_BUDGET_REASON =
 export const nativeDumpReviewReason = (reason) =>
   [NATIVE_DUMP_DIAGNOSTIC_REASON, INCREMENTAL_BUDGET_REASON].includes(reason);
 export const incrementalBudgetCorrection = (scope) =>
-  scope.diagnosticRetry?.format === "incremental-class-allowance-correction-v1";
+  [
+    "incremental-class-allowance-correction-v1",
+    "incremental-class-allowance-correction-v2",
+  ].includes(scope.diagnosticRetry?.format);
 export const INCREMENTAL_BUDGET_FIX_FILES = Object.freeze([
   "shared-capacity-plan.mjs",
   "incremental.mjs",
@@ -43,6 +46,9 @@ export function incrementalBudgetEvidence(scope) {
       "automaticAttempts",
       "otherBudgetCriteriaUnconfirmed",
     ];
+  if (p?.format === "incremental-class-allowance-correction-v2") {
+    fields.push("intermediateCommit");
+  }
   const completed = Date.parse(p?.nativeDumpCompletedAtUTC),
     failed = Date.parse(p?.failureRecordedAtUTC),
     published = Date.parse(p?.correctionPublishedAtUTC),
@@ -56,6 +62,10 @@ export function incrementalBudgetEvidence(scope) {
       p.correctionCommit === scope.evidenceCommit &&
       /^[a-f0-9]{40}$/.test(p.correctionCommit ?? "") &&
       p.correctionCommit !== scope.failedHead && p.previousClassB === 128 &&
+      (p.format !== "incremental-class-allowance-correction-v2" ||
+        /^[a-f0-9]{40}$/.test(p.intermediateCommit ?? "") &&
+          p.intermediateCommit !== p.correctionCommit &&
+          p.intermediateCommit !== scope.failedHead) &&
       p.nextClassB === 512 && p.operationRemainingClassB === 1024 &&
       p.historicalPackCount === 66 &&
       p.historicalMinimumWithRestoreClassB === 201 &&
@@ -70,17 +80,25 @@ export function incrementalBudgetEvidence(scope) {
   return structuredClone(p);
 }
 export function incrementalBudgetComparison(c, scope) {
-  const commit = c?.commits?.[0],
+  const chain = scope.diagnosticRetry?.format ===
+        "incremental-class-allowance-correction-v2"
+      ? [scope.diagnosticRetry.intermediateCommit, scope.fixedHead]
+      : [scope.fixedHead],
     files = c?.files,
     added = [
       "/incremental-budget-diagnostic.mjs",
       "/test/incremental-budget-diagnostic.test.mjs",
     ];
-  return c?.status === "ahead" && c.behind_by === 0 && c.ahead_by === 1 &&
-    c.total_commits === 1 && c.base_commit?.sha === scope.failedHead &&
-    c.merge_base_commit?.sha === scope.failedHead && c.commits?.length === 1 &&
-    commit.sha === scope.fixedHead && commit.parents?.length === 1 &&
-    commit.parents[0].sha === scope.failedHead && Array.isArray(files) &&
+  return c?.status === "ahead" && c.behind_by === 0 &&
+    c.ahead_by === chain.length &&
+    c.total_commits === chain.length &&
+    c.base_commit?.sha === scope.failedHead &&
+    c.merge_base_commit?.sha === scope.failedHead &&
+    c.commits?.length === chain.length &&
+    c.commits.every((commit, i) =>
+      commit.sha === chain[i] && commit.parents?.length === 1 &&
+      commit.parents[0].sha === (i === 0 ? scope.failedHead : chain[i - 1])
+    ) && Array.isArray(files) &&
     files.length === INCREMENTAL_BUDGET_FIX_FILES.length &&
     new Set(files.map((f) => f.filename)).size === files.length &&
     files.every((f) =>

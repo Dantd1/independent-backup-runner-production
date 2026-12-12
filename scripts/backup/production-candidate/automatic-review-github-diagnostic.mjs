@@ -7,6 +7,7 @@ const stages = {
   telemetry_compare: [4, "public_unauthenticated"],
   deadline_correction_compare: [4, "public_unauthenticated"],
   budget_correction_compare: [4, "public_unauthenticated"],
+  budget_correction_compare_authenticated: [4, "dedicated_token"],
   review_compare: [5, "public_unauthenticated"],
 };
 const kinds = ["http_refused", "redirect_refused", "transport_failed"];
