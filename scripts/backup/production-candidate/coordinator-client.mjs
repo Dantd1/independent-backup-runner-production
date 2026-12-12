@@ -4,6 +4,7 @@ import { requireSafe as check } from "./http.mjs";
 import { limitedBody } from "./limited-body.mjs";
 import {
   GITHUB_REVIEW_BLOCKED,
+  GITHUB_REVIEW_FAILURE_CODES,
   reviewGithubFailureReply,
 } from "./automatic-review-github-diagnostic.mjs";
 export function createCoordinatorClient(
@@ -62,10 +63,7 @@ export function createCoordinatorClient(
             ["reconcile", "diagnose"].includes(input?.action) &&
             response.status === 409 &&
             result.status === GITHUB_REVIEW_BLOCKED &&
-            [
-              "automatic_review_github_read_refused",
-              "automatic_review_github_transport_failed",
-            ].includes(result.code)
+            GITHUB_REVIEW_FAILURE_CODES.includes(result.code)
             ? reviewGithubFailureReply({
               safeCode: result.code,
               githubReadDiagnostic: result.githubReadDiagnostic,
