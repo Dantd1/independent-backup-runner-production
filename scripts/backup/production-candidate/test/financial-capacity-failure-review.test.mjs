@@ -102,23 +102,18 @@ function fixture() {
   };
   return { failed, at, prior, next, review, env, data, tx, policy };
 }
-test("exact financial failure writes one audit and preserves funds, failure, block, pointer, intent, counters and health", async () => {
+test("historical eight dollar review cannot be reopened under the ten dollar policy and preserves all records", async () => {
   const f = fixture();
   f.env.CAPACITY_VALIDATION_AUTOMATIC_FAILURE_REVIEW_JSON = JSON.stringify(
     f.review,
   );
   const before = structuredClone([...f.data]);
-  await reviewFailedCapacityValidation(f.tx, f.env, f.next, f.at);
-  for (const [k, v] of before) assert.deepEqual(f.data.get(k), v);
-  assert.equal(f.data.size, before.length + 1);
-  const audit = f.data.get("capacity-validation/review/" + f.prior);
-  assert.equal(audit.fundedDecemberPolicyRechecked, true);
-  assert.equal(audit.financialAdmissionRechecked, true);
-  assert.equal(audit.admissionWasAbsent, true);
   await assert.rejects(
     reviewFailedCapacityValidation(f.tx, f.env, f.next, f.at),
+    /financial_failure_review_funded_policy_required/,
   );
-  assert.equal(f.data.size, before.length + 1);
+  assert.deepEqual([...f.data], before);
+  assert.equal(f.data.has("capacity-validation/review/" + f.prior), false);
 });
 for (
   const [name, edit] of Object.entries({
