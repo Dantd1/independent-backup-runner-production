@@ -31,6 +31,7 @@ export function createB2Destination(config, options) {
     structuredClone(config.observed),
     config.quota,
     {
+      retryUploadsOn503: true,
       ...options,
       storageCapBytes: config.quota.accountPartitions
         ? storagePartitionCap(
@@ -173,6 +174,8 @@ function destinationClient(
     maxUploadBytes,
     timeoutMs,
     readOnly = false,
+    retryUploadsOn503 = false,
+    retrySleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     storageCapBytes,
     now = () => Date.now(),
   } = {},
@@ -214,7 +217,13 @@ function destinationClient(
     );
     classes[kind]++;
   }
-  let auths = {}, uploaded = 0, closed = false, stored, storageProbe;
+  let auths = {},
+    uploaded = 0,
+    closed = false,
+    stored,
+    storageProbe,
+    client,
+    uploadRetriesUsed = 0;
   for (const role of (readOnly ? ["Reader"] : ["Reader", "Writer"])) {
     requireSafe(
       Buffer.isBuffer(keys?.[role]) && keys[role].length >= 16,
@@ -344,80 +353,110 @@ function destinationClient(
     }
     requireSafe(false, "b2_storage_inventory_limit");
   }
-  return {
+  return client = {
     async put(name, bytes, until) {
-      requireSafe(!readOnly, "b2_reader_only");
-      nameAllowed(name);
-      if (storageCapBytes !== undefined) {
-        requireSafe(
-          Number.isSafeInteger(storageCapBytes) && storageCapBytes > 0 &&
-            storageCapBytes <= 9000000000,
-          "b2_partition_cap_rejected",
-        );
-        if (stored === undefined) {
-          await (storageProbe ??= inspectStorageUsage());
+      let uploadAttempt = false;
+      try {
+        requireSafe(!readOnly, "b2_reader_only");
+        nameAllowed(name);
+        if (storageCapBytes !== undefined) {
+          requireSafe(
+            Number.isSafeInteger(storageCapBytes) && storageCapBytes > 0 &&
+              storageCapBytes <= 9000000000,
+            "b2_partition_cap_rejected",
+          );
+          if (stored === undefined) {
+            await (storageProbe ??= inspectStorageUsage());
+          }
+          requireSafe(
+            stored + bytes.length <= storageCapBytes,
+            "b2_partition_storage_exhausted",
+          );
+          stored += bytes.length;
         }
         requireSafe(
-          stored + bytes.length <= storageCapBytes,
-          "b2_partition_storage_exhausted",
+          Buffer.isBuffer(bytes) && ((name.endsWith(".age") &&
+            bytes.subarray(0, 22).toString("ascii") ===
+              "age-encryption.org/v1\n") ||
+            (allowHealthJson && name === p.prefix + "success.json" &&
+              bytes.length <= 65536)),
+          "b2_ciphertext_required",
         );
-        stored += bytes.length;
+        requireSafe(
+          Buffer.isBuffer(bytes) && bytes.length > 0 &&
+            Number.isSafeInteger(until) && until > now(),
+          "b2_cipher_or_retention_required",
+        );
+        requireSafe(
+          uploaded + bytes.length <= maxUploadBytes,
+          "b2_upload_budget_exceeded",
+        );
+        const url = await native("Writer", "b2_get_upload_url", {
+          bucketId: p.b2BucketId,
+        });
+        requireSafe(
+          url.bucketId === p.b2BucketId &&
+            typeof url.authorizationToken === "string",
+          "b2_upload_scope_rejected",
+        );
+        const uploadUrl = providerUrl(url.uploadUrl),
+          sha1 = createHash("sha1").update(bytes).digest("hex");
+        uploaded += bytes.length;
+        uploadAttempt = true;
+        const result = await json(uploadUrl, {
+          method: "POST",
+          headers: {
+            Authorization: url.authorizationToken,
+            "content-type": "application/octet-stream",
+            "content-length": String(bytes.length),
+            "x-bz-file-name": encodeURIComponent(name),
+            "x-bz-content-sha1": sha1,
+            "x-bz-file-retention-mode": "compliance",
+            "x-bz-file-retention-retain-until-timestamp": String(until),
+          },
+          body: bytes,
+        });
+        requireSafe(
+          result.fileName === name && result.contentLength === bytes.length &&
+            result.contentSha1 === sha1 &&
+            typeof result.fileId === "string" && result.fileId.length > 0,
+          "b2_upload_integrity_rejected",
+        );
+        fileIds.set(name, result.fileId);
+        return {
+          name,
+          fileId: result.fileId,
+          size: bytes.length,
+          sha1,
+          retainUntil: until,
+        };
+      } catch (error) {
+        if (
+          !retryUploadsOn503 || !uploadAttempt ||
+          error.httpDiagnostic?.status !== 503 || uploadRetriesUsed >= 2
+        ) throw error;
+        error.httpDiagnostic = { status: 503, operation: "b2_upload_file" };
+        requireSafe(
+          typeof retrySleep === "function",
+          "b2_retry_transport_required",
+        );
+        const delay = 2000 * 2 ** uploadRetriesUsed++;
+        await retrySleep(delay);
+        requireSafe(!closed, "b2_destination_closed");
+        const found = await client.inspect(name);
+        if (found) {
+          requireSafe(
+            found.name === name && found.size === bytes.length &&
+              found.sha1 === createHash("sha1").update(bytes).digest("hex") &&
+              found.retainUntil >= until,
+            "b2_retry_committed_identity_rejected",
+          );
+          return found;
+        }
+        // The original put path obtains a NEW upload URL, counts all failed
+        // bytes and preserves the unchanged request/class/storage ceilings.
+        return await client.put(name, bytes, until);
       }
-      requireSafe(
-        Buffer.isBuffer(bytes) && ((name.endsWith(".age") &&
-          bytes.subarray(0, 22).toString("ascii") ===
-            "age-encryption.org/v1\n") ||
-          (allowHealthJson && name === p.prefix + "success.json" &&
-            bytes.length <= 65536)),
-        "b2_ciphertext_required",
-      );
-      requireSafe(
-        Buffer.isBuffer(bytes) && bytes.length > 0 &&
-          Number.isSafeInteger(until) && until > now(),
-        "b2_cipher_or_retention_required",
-      );
-      requireSafe(
-        uploaded + bytes.length <= maxUploadBytes,
-        "b2_upload_budget_exceeded",
-      );
-      const url = await native("Writer", "b2_get_upload_url", {
-        bucketId: p.b2BucketId,
-      });
-      requireSafe(
-        url.bucketId === p.b2BucketId &&
-          typeof url.authorizationToken === "string",
-        "b2_upload_scope_rejected",
-      );
-      const uploadUrl = providerUrl(url.uploadUrl),
-        sha1 = createHash("sha1").update(bytes).digest("hex");
-      uploaded += bytes.length;
-      const result = await json(uploadUrl, {
-        method: "POST",
-        headers: {
-          Authorization: url.authorizationToken,
-          "content-type": "application/octet-stream",
-          "content-length": String(bytes.length),
-          "x-bz-file-name": encodeURIComponent(name),
-          "x-bz-content-sha1": sha1,
-          "x-bz-file-retention-mode": "compliance",
-          "x-bz-file-retention-retain-until-timestamp": String(until),
-        },
-        body: bytes,
-      });
-      requireSafe(
-        result.fileName === name && result.contentLength === bytes.length &&
-          result.contentSha1 === sha1 &&
-          typeof result.fileId === "string" && result.fileId.length > 0,
-        "b2_upload_integrity_rejected",
-      );
-      fileIds.set(name, result.fileId);
-      return {
-        name,
-        fileId: result.fileId,
-        size: bytes.length,
-        sha1,
-        retainUntil: until,
-      };
     },
     async get(name, limit) {
       nameAllowed(name);

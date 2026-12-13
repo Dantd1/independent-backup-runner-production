@@ -213,7 +213,7 @@ test("funded inventory criterion admits without fictional B2 balances or a redat
     projectedUpperMicroUSD: 1210270,
   };
   assert.equal(capacityDecision(q, at).allowed, true);
-  q.recurringMonthlyBudget.projectedUpperMicroUSD = 9000001;
+  q.recurringMonthlyBudget.projectedUpperMicroUSD = 9900001;
   assert.equal(capacityDecision(q, at).allowed, false);
 });
 

@@ -10,8 +10,11 @@ export const INCREMENTAL_BUDGET_REASON =
   "incremental_execution_budget_rejected";
 export const nativeDumpReviewReason = (reason) =>
   [NATIVE_DUMP_DIAGNOSTIC_REASON, INCREMENTAL_BUDGET_REASON].includes(reason);
+export const cachedFileSeedCorrection = (scope) =>
+  scope.diagnosticRetry?.format ===
+    "incremental-cached-file-reseed-correction-v1";
 export const incrementalBudgetCorrection = (scope) =>
-  [
+  cachedFileSeedCorrection(scope) || [
     "incremental-class-allowance-correction-v1",
     "incremental-class-allowance-correction-v2",
   ].includes(scope.diagnosticRetry?.format);
@@ -28,6 +31,7 @@ export const INCREMENTAL_BUDGET_FIX_FILES = Object.freeze([
   "test/native-dump-diagnostic-review.test.mjs",
 ].map((name) => "scripts/backup/production-candidate/" + name));
 export function incrementalBudgetEvidence(scope) {
+  if (cachedFileSeedCorrection(scope)) return cachedFileSeedEvidence(scope);
   const p = scope.diagnosticRetry,
     fields = [
       "format",
@@ -99,13 +103,111 @@ export function incrementalBudgetComparison(c, scope) {
       commit.sha === chain[i] && commit.parents?.length === 1 &&
       commit.parents[0].sha === (i === 0 ? scope.failedHead : chain[i - 1])
     ) && Array.isArray(files) &&
-    files.length === INCREMENTAL_BUDGET_FIX_FILES.length &&
+    files.length ===
+      (cachedFileSeedCorrection(scope)
+        ? CACHED_FILE_SEED_FIX_FILES
+        : INCREMENTAL_BUDGET_FIX_FILES).length &&
     new Set(files.map((f) => f.filename)).size === files.length &&
     files.every((f) =>
-      INCREMENTAL_BUDGET_FIX_FILES.includes(f.filename) &&
+      (cachedFileSeedCorrection(scope)
+        ? CACHED_FILE_SEED_FIX_FILES
+        : INCREMENTAL_BUDGET_FIX_FILES).includes(f.filename) &&
       f.status ===
-        (added.some((x) => f.filename.endsWith(x)) ? "added" : "modified")
+        (!cachedFileSeedCorrection(scope) &&
+            added.some((x) => f.filename.endsWith(x))
+          ? "added"
+          : "modified")
     );
+}
+export const CACHED_FILE_SEED_FIX_FILES = Object.freeze([
+  "b2.mjs",
+  "http.mjs",
+  "test/pilot.test.mjs",
+  "native-dump-diagnostic-review.mjs",
+  "automatic-failure-review.mjs",
+  "monthly-budget.mjs",
+  "test/december-budget-exception.test.mjs",
+  "test/financial-worker-policy.test.mjs",
+  "test/automatic-r2-metadata.test.mjs",
+  "test/capacity-validation-controller.test.mjs",
+  "test/december-capacity-margin.test.mjs",
+  "test/financial-capacity-admission.test.mjs",
+  "test/financial-e2-integration.test.mjs",
+  "test/financial-envelope.test.mjs",
+  "test/financial-inventory-capacity.test.mjs",
+  "test/native-dump-diagnostic-review.test.mjs",
+].map((name) => "scripts/backup/production-candidate/" + name));
+export function cachedFileSeedEvidence(scope) {
+  const p = scope.diagnosticRetry,
+    fields = [
+      "format",
+      "correctionCommit",
+      "correctionPublishedAtUTC",
+      "failureRecordedAtUTC",
+      "evidenceSHA256",
+      "seedReceiptSHA256",
+      "oldFileRecords",
+      "currentFileRecords",
+      "removedStorageObjects",
+      "removedR2Objects",
+      "addedOrChangedFileRecords",
+      "seededFilePacks",
+      "reusedFilePacks",
+      "totalFilePacks",
+      "verifiedCurrentFileRecords",
+      "seededCipherBytes",
+      "missingFilePacksAfter",
+      "allSeedRetentionsVerified",
+      "liveFileCatalogMatched",
+      "normalCaptureUploadBytes",
+      "normalCaptureReadBytes",
+      "normalB2ReadBytes",
+      "automaticAttempts",
+      "preDumpFailureConfirmed",
+      "manualCaptureTriggered",
+      "sourceFileDownloads",
+    ];
+  const count = (n) => Number.isSafeInteger(n) && n >= 0,
+    failed = Date.parse(p?.failureRecordedAtUTC),
+    published = Date.parse(p?.correctionPublishedAtUTC),
+    from = Date.parse(scope.fromUTC);
+  check(
+    scope.reason === INCREMENTAL_BUDGET_REASON && p &&
+      cachedFileSeedCorrection(scope) &&
+      Object.keys(p).length === fields.length &&
+      Object.keys(p).every((k) => fields.includes(k)) &&
+      p.correctionCommit === scope.fixedHead &&
+      p.correctionCommit === scope.evidenceCommit &&
+      /^[a-f0-9]{40}$/.test(p.correctionCommit ?? "") &&
+      p.correctionCommit !== scope.failedHead &&
+      /^[a-f0-9]{64}$/.test(p.evidenceSHA256 ?? "") &&
+      /^[a-f0-9]{64}$/.test(p.seedReceiptSHA256 ?? "") &&
+      p.oldFileRecords === 14928 && count(p.currentFileRecords) &&
+      p.currentFileRecords > 0 && count(p.removedStorageObjects) &&
+      p.removedStorageObjects <= 14712 && count(p.removedR2Objects) &&
+      p.removedR2Objects <= 216 &&
+      p.currentFileRecords ===
+        p.oldFileRecords - p.removedStorageObjects - p.removedR2Objects &&
+      p.addedOrChangedFileRecords === 0 && count(p.seededFilePacks) &&
+      p.seededFilePacks > 0 && count(p.reusedFilePacks) &&
+      count(p.totalFilePacks) && p.totalFilePacks > 0 &&
+      p.totalFilePacks <= 65 &&
+      p.seededFilePacks + p.reusedFilePacks === p.totalFilePacks &&
+      p.verifiedCurrentFileRecords === p.currentFileRecords &&
+      count(p.seededCipherBytes) && p.seededCipherBytes > 0 &&
+      p.seededCipherBytes <= 512 * 1048576 && p.missingFilePacksAfter === 0 &&
+      p.allSeedRetentionsVerified === true &&
+      p.liveFileCatalogMatched === true &&
+      p.normalCaptureUploadBytes === 67108864 &&
+      p.normalCaptureReadBytes === 134217728 &&
+      p.normalB2ReadBytes === 914358272 && p.automaticAttempts === 1 &&
+      p.preDumpFailureConfirmed === true &&
+      p.manualCaptureTriggered === false && p.sourceFileDownloads === 0 &&
+      [failed, published, from].every(Number.isFinite) && failed > 0 &&
+      failed < published && published <= from,
+    "cached_file_seed_correction_evidence_rejected",
+  );
+  return structuredClone(p);
 }
 export const NATIVE_DUMP_LATENCY_FIX_FILES = Object.freeze([
   "operational.mjs",
@@ -373,7 +475,13 @@ export async function nativeDumpDiagnosticStatus(storage, scope, at) {
       await storage.get(retryKey(scope)),
     ),
     timeoutCauseKnown: nativeDumpLatencyCorrection(scope),
-    ...(incrementalBudgetCorrection(scope)
+    ...(cachedFileSeedCorrection(scope)
+      ? {
+        cachedFileSeedCorrection: true,
+        normalCaptureLimitsChanged: false,
+        preDumpFailureConfirmed: true,
+      }
+      : incrementalBudgetCorrection(scope)
       ? { knownAllowanceMismatch: true, otherBudgetCriteriaUnconfirmed: true }
       : {}),
     providerVerificationRequired: true,
@@ -396,7 +504,20 @@ export function nativeDumpDiagnosticReceipt(audit) {
       !incrementalBudgetCorrection(audit),
     timeoutCauseKnown: nativeDumpLatencyCorrection(audit),
     automaticAttemptsAuthorized: 1,
-    ...(incrementalBudgetCorrection(audit)
+    ...(cachedFileSeedCorrection(audit)
+      ? {
+        correctionCommit: audit.diagnosticRetry.correctionCommit,
+        cachedFileSeedCorrection: true,
+        normalCaptureLimitsChanged: false,
+        sourceFileDownloads: 0,
+        manualCaptureTriggered: false,
+        preDumpFailureConfirmed: true,
+        seededFilePacks: audit.diagnosticRetry.seededFilePacks,
+        seededCipherBytes: audit.diagnosticRetry.seededCipherBytes,
+        seedReceiptSHA256: audit.diagnosticRetry.seedReceiptSHA256,
+        evidenceSHA256: audit.diagnosticRetry.evidenceSHA256,
+      }
+      : incrementalBudgetCorrection(audit)
       ? {
         correctionCommit: audit.diagnosticRetry.correctionCommit,
         knownAllowanceMismatch: true,

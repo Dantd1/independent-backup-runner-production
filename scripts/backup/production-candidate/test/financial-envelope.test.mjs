@@ -5,10 +5,13 @@ import {
   calculateFinancialEnvelope,
   createFinancialCaptureBudget,
 } from "../financial-envelope.mjs";
-import { monthlyBackupBudgetAt, reserveMonthlyBackupBudget } from "../monthly-budget.mjs";
+import {
+  monthlyBackupBudgetAt,
+  reserveMonthlyBackupBudget,
+} from "../monthly-budget.mjs";
 
 const start = Date.parse("2026-12-03T19:00:00Z");
-const stop=monthlyBackupBudgetAt(start).stopMicroUSD;
+const stop = monthlyBackupBudgetAt(start).stopMicroUSD;
 const profile = {
   allParticipantsIncluded: true,
   productionAttempts: 62,
@@ -102,7 +105,7 @@ test("full paid model exposes package rounding and does not invent a free allowa
   assert.equal(r.components.sourceEgressPerAttemptMicroUSD, 12080);
   assert.equal(r.components.sourceInvocationPackageReserveMicroUSD, 4000000);
   assert.equal(r.spendCapProtected.fitsBeforeStop, true);
-  assert.equal(r.paidUpper.fitsBeforeStop, false);
+  assert.equal(r.paidUpper.fitsBeforeStop, true);
   assert.equal(r.runtimeInstalled, false);
 });
 
@@ -125,7 +128,10 @@ test("parallel capture reservations fund one fixed buffer and never cross the st
     ),
   );
   assert.equal(results.filter((r) => r.execute).length, 98);
-  assert.equal((await f.controller.status()).projectedUpperMicroUSD, stop - 23622);
+  assert.equal(
+    (await f.controller.status()).projectedUpperMicroUSD,
+    stop - 23622,
+  );
   assert.equal(
     f.data.get("monthly-backup-budget/2026-12").reservationCount,
     99,

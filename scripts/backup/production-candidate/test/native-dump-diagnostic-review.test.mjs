@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createAutomaticFailureReview } from "../automatic-failure-review.mjs";
 import { createAutomaticDispatch } from "../automatic-dispatch.mjs";
 import {
+  CACHED_FILE_SEED_FIX_FILES,
   INCREMENTAL_BUDGET_FIX_FILES,
   INCREMENTAL_BUDGET_REASON,
   NATIVE_DUMP_DIAGNOSTIC_REASON,
@@ -241,10 +242,18 @@ function fixture() {
     if (u.pathname.includes("/compare/")) {
       if (
         scope.diagnosticRetry?.format ===
-          "incremental-class-allowance-correction-v2"
+          "incremental-class-allowance-correction-v2" ||
+        scope.diagnosticRetry?.format ===
+          "incremental-cached-file-reseed-correction-v1"
       ) {
         assert(options.headers.Authorization.startsWith("Bearer synthetic-"));
-        assert.equal(u.search, "?per_page=2");
+        assert.equal(
+          u.search,
+          scope.diagnosticRetry.format ===
+              "incremental-class-allowance-correction-v2"
+            ? "?per_page=2"
+            : "?per_page=1",
+        );
       } else {
         assert.equal(options.headers.Authorization, undefined);
         assert.equal(u.search, "?per_page=1");
@@ -496,6 +505,122 @@ function budgetFixture() {
   f.bind();
   return f;
 }
+function cachedSeedFixture() {
+  const f = budgetFixture(), p = f.scope.diagnosticRetry;
+  f.scope.diagnosticRetry = {
+    format: "incremental-cached-file-reseed-correction-v1",
+    correctionCommit: f.scope.fixedHead,
+    correctionPublishedAtUTC: p.correctionPublishedAtUTC,
+    failureRecordedAtUTC: p.failureRecordedAtUTC,
+    evidenceSHA256: "e".repeat(64),
+    seedReceiptSHA256: "f".repeat(64),
+    oldFileRecords: 14928,
+    currentFileRecords: 14861,
+    removedStorageObjects: 7,
+    removedR2Objects: 60,
+    addedOrChangedFileRecords: 0,
+    seededFilePacks: 41,
+    reusedFilePacks: 24,
+    totalFilePacks: 65,
+    verifiedCurrentFileRecords: 14861,
+    seededCipherBytes: 524031849,
+    missingFilePacksAfter: 0,
+    allSeedRetentionsVerified: true,
+    liveFileCatalogMatched: true,
+    normalCaptureUploadBytes: 67108864,
+    normalCaptureReadBytes: 134217728,
+    normalB2ReadBytes: 914358272,
+    automaticAttempts: 1,
+    preDumpFailureConfirmed: true,
+    manualCaptureTriggered: false,
+    sourceFileDownloads: 0,
+  };
+  f.telemetryComparison.files = CACHED_FILE_SEED_FIX_FILES.map((filename) => ({
+    filename,
+    status: "modified",
+  }));
+  f.bind();
+  return f;
+}
+test("cached seed proof permits one natural retry with original limits, preserves funds and health, and inverts", async () => {
+  const f = cachedSeedFixture(), before = new Map(structuredClone([...f.data]));
+  const target = await action(f, "status");
+  assert.equal(target.target.cachedFileSeedCorrection, true);
+  assert.equal(target.target.normalCaptureLimitsChanged, false);
+  const r = await action(f);
+  assert.equal(r.cachedFileSeedCorrection, true);
+  assert.equal(r.normalCaptureLimitsChanged, false);
+  assert.equal(r.seededFilePacks, 41);
+  assert.equal(r.sourceFileDownloads, 0);
+  assert.equal(r.manualCaptureTriggered, false);
+  assert.equal(r.diagnosticRetryOnly, false);
+  assert.equal(r.knownAllowanceMismatch, undefined);
+  assert.equal(r.nativeDumpCompleted, undefined);
+  assert.equal(r.captureTriggered, false);
+  preserved(f, before);
+  assert.equal(f.requests.length, 4);
+  assert.equal((await action(f, "rollback")).phase, "rolled_back");
+  assert.deepEqual(
+    f.data.get("automatic/pending"),
+    before.get("automatic/pending"),
+  );
+  await assert.rejects(action(f), /replay_rejected/);
+});
+for (
+  const [field, value] of [
+    ["normalCaptureUploadBytes", 134217728],
+    ["normalCaptureReadBytes", 268435456],
+    ["normalB2ReadBytes", 1073741824],
+    ["addedOrChangedFileRecords", 1],
+    ["currentFileRecords", 14860],
+    ["removedR2Objects", 217],
+    ["seededFilePacks", 66],
+    ["seededFilePacks", 40],
+    ["totalFilePacks", 64],
+    ["verifiedCurrentFileRecords", 14860],
+    ["seededCipherBytes", 536870913],
+    ["seededCipherBytes", 0],
+    ["missingFilePacksAfter", 1],
+    ["allSeedRetentionsVerified", false],
+    ["liveFileCatalogMatched", false],
+    ["manualCaptureTriggered", true],
+    ["sourceFileDownloads", 1],
+    ["automaticAttempts", 2],
+    ["preDumpFailureConfirmed", false],
+  ]
+) {
+  test(
+    "cached seed scope rejects unsupported evidence " + field + "=" + value,
+    async () => {
+      const f = cachedSeedFixture(), before = structuredClone([...f.data]);
+      f.scope.diagnosticRetry[field] = value;
+      f.bind();
+      await assert.rejects(
+        action(f),
+        /cached_file_seed_correction_evidence_rejected/,
+      );
+      assert.equal(f.requests.length, 0);
+      assert.deepEqual([...f.data], before);
+    },
+  );
+}
+test("cached seed comparison keeps exact three-file delta and authenticated HTTP diagnostics", async () => {
+  const f = cachedSeedFixture(), before = structuredClone([...f.data]);
+  f.telemetryComparison.files.pop();
+  await assert.rejects(action(f), /ancestry_or_delta_rejected/);
+  assert.deepEqual([...f.data], before);
+  const g = cachedSeedFixture();
+  g.refuseAt(4, 403);
+  await assert.rejects(action(g), (e) => {
+    assert.equal(
+      e.githubReadDiagnostic.stage,
+      "budget_correction_compare_authenticated",
+    );
+    assert.equal(e.githubReadDiagnostic.credentialMode, "dedicated_token");
+    assert.equal(e.githubReadDiagnostic.http, 403);
+    return true;
+  });
+});
 function authenticatedBudgetFixture() {
   const f = budgetFixture();
   f.scope.diagnosticRetry.format = "incremental-class-allowance-correction-v2";

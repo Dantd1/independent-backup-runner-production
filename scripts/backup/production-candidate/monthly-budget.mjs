@@ -9,10 +9,11 @@ export const MONTHLY_BACKUP_BUDGET = Object.freeze({
   alertMicroUSD: 3750000,
 });
 const DECEMBER_2026_BACKUP_BUDGET = Object.freeze({
-  // Owner authorized a necessary increase on 8/12 after remaining-month review.
+  // Owner authorized the necessary increase on 12/12 after the cached-seed
+  // correction plus the unchanged remaining-month forecast exceeded USD9.
   // Preserve the earlier warning; keep a 10% margin below the temporary ceiling.
-  authorizedMicroUSD: 10000000,
-  stopMicroUSD: 9000000,
+  authorizedMicroUSD: 11000000,
+  stopMicroUSD: 9900000,
   alertMicroUSD: 4500000,
 });
 

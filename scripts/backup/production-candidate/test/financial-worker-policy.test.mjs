@@ -73,8 +73,8 @@ test("Worker configuration always selects paid pricing without mutating or enabl
     { at: Date.parse("2026-12-03T19:00:00Z") },
   );
   assert.equal(plan.paidUpper.full31DayUpperMicroUSD, 9774544);
-  assert.equal(plan.paidUpper.fitsBeforeStop, false);
-  assert.equal(plan.monthlyLimitMicroUSD, 10000000);
+  assert.equal(plan.paidUpper.fitsBeforeStop, true);
+  assert.equal(plan.monthlyLimitMicroUSD, 11000000);
 });
 
 for (

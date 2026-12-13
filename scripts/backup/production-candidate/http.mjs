@@ -19,6 +19,7 @@ const failureOperations = new Set([
   "b2_named_download",
   "other_request",
 ]);
+const boundedHttpErrors = new WeakSet();
 export function safeHttpDiagnostic(value) {
   if (
     !Number.isInteger(value?.status) || value.status < 100 ||
@@ -144,10 +145,18 @@ export function boundedHttp(
       } catch (e) {
         abort.abort();
         reader?.cancel().catch(() => {});
-        throw Object.assign(Error(e.safeCode || "http_transport_failed"), {
-          safeCode: e.safeCode || "http_transport_failed",
-          httpDiagnostic: rejectedResponse,
-        });
+        const failure = Object.assign(
+          Error(e.safeCode || "http_transport_failed"),
+          {
+            safeCode: e.safeCode || "http_transport_failed",
+            httpDiagnostic: rejectedResponse ??
+              (boundedHttpErrors.has(e)
+                ? safeHttpDiagnostic(e.httpDiagnostic)
+                : undefined),
+          },
+        );
+        boundedHttpErrors.add(failure);
+        throw failure;
       } finally {
         activeAborts.delete(abort);
         clearTimeout(timer);

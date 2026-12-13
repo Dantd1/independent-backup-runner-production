@@ -4,6 +4,37 @@ import * as age from "age-encryption";
 import { createB2Destination, createB2PilotDestination } from "../b2.mjs";
 import { networkFixture } from "./network-fixture.mjs";
 import { runSyntheticB2Pilot } from "../pilot.mjs";
+import { boundedHttp } from "../http.mjs";
+
+test("nested bounded transport preserves only internally branded HTTP diagnostics", async () => {
+  const inner = boundedHttp({
+    maxRequests: 2,
+    maxBytes: 1024,
+    fetcher: async () => new Response("unavailable", { status: 503 }),
+  });
+  const outer = boundedHttp({
+    maxRequests: 2,
+    maxBytes: 1024,
+    fetcher: (url, options) => inner.request(url, options),
+  });
+  try {
+    await assert.rejects(
+      outer.request(
+        "https://pod-example.backblazeb2.com/b2api/v2/b2_upload_file",
+      ),
+      (error) => {
+        assert.deepEqual(error.httpDiagnostic, {
+          status: 503,
+          operation: "b2_upload_file",
+        });
+        return true;
+      },
+    );
+  } finally {
+    outer.close();
+    inner.close();
+  }
+});
 
 const targetFor = (f) => ({
   environment: "staging",
@@ -163,3 +194,90 @@ test("changing caller metadata cannot retarget an already validated pilot client
     await f.close();
   }
 });
+
+// Production upload resilience remains inside the original request/byte lease.
+for (
+  const mode of [
+    "absent",
+    "committed",
+    "permanent",
+    "forbidden",
+    "byte-cap",
+    "request-cap",
+    "closed",
+  ]
+) {
+  test("production B2 upload 503 bounded recovery: " + mode, async () => {
+    const f = await networkFixture();
+    let dest;
+    const delays = [];
+    let puts = 0, urls = 0;
+    const enc = new age.Encrypter();
+    enc.addRecipient(
+      await age.identityToRecipient(await age.generateX25519Identity()),
+    );
+    const bytes = Buffer.from(
+        await enc.encrypt(Buffer.from("synthetic upload retry")),
+      ),
+      name = f.config.anchors.production.prefix + "retry.age",
+      until = f.now + 120000;
+    const transport = async (u, o) => {
+      const pathname = new URL(u).pathname;
+      if (pathname.endsWith("b2_get_upload_url")) urls++;
+      if (pathname === "/upload") {
+        puts++;
+        if (mode === "forbidden") return new Response("{}", { status: 403 });
+        if (mode === "committed" && puts === 1) {
+          const r = await f.fetcher(u, o);
+          await r.body?.cancel();
+          return new Response("{}", { status: 503 });
+        }
+        if (
+          puts === 1 || mode === "permanent" || mode === "byte-cap" ||
+          mode === "request-cap" || mode === "closed"
+        ) return new Response("{}", { status: 503 });
+      }
+      return f.fetcher(u, o);
+    };
+    try {
+      dest = createB2Destination(f.config, {
+        keys: f.keys,
+        fetcher: transport,
+        now: () => f.now,
+        maxRequests: mode === "request-cap" ? 3 : 64,
+        maxBytes: 1048576,
+        maxUploadBytes: mode === "byte-cap" ? bytes.length : 1048576,
+        retrySleep: async (n) => {
+          delays.push(n);
+          if (mode === "closed") dest.close();
+        },
+      });
+      if (
+        ["permanent", "forbidden", "byte-cap", "request-cap", "closed"]
+          .includes(mode)
+      ) await assert.rejects(() => dest.put(name, bytes, until));
+      else {
+        const ref = await dest.put(name, bytes, until);
+        assert((await dest.getVersion(ref, bytes.length)).equals(bytes));
+        assert.equal(f.state.uploads, 1);
+        assert.equal(puts, mode === "absent" ? 2 : 1);
+        assert.equal(urls, mode === "absent" ? 2 : 1);
+        assert.deepEqual(delays, [2000]);
+      }
+      if (mode === "permanent") {
+        assert.equal(puts, 3);
+        assert.equal(urls, 3);
+        assert.deepEqual(delays, [2000, 4000]);
+        assert.equal(dest.usage().uploaded, 3 * bytes.length);
+      }
+      if (mode === "forbidden") assert.deepEqual(delays, []);
+      if (["byte-cap", "request-cap", "closed"].includes(mode)) {
+        assert.equal(puts, 1);
+      }
+    } finally {
+      dest?.close();
+      bytes.fill(0);
+      await f.close();
+    }
+  });
+}

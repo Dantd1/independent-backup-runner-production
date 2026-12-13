@@ -47,8 +47,11 @@ function setup(attempts = 62, base = 0) {
   return { policy, input: { profile, planned, ledger } };
 }
 
-test("actual 124-attempt paid candidate cannot be admitted by the old protected forecast", () => {
-  const f = setup(), before = structuredClone(f);
+test("unfunded 124-attempt paid profile cannot borrow the protected forecast", () => {
+  const f = setup();
+  f.policy.profile.otherMicroUSDPerAttempt = 20000;
+  f.input.profile.otherMicroUSDPerAttempt = 20000;
+  const before = structuredClone(f);
   assert.throws(
     () => validateFinancialCapacityAdmission(f.policy, f.input, at),
     /financial_capacity_full_month_exceeds_stop/,
@@ -66,7 +69,7 @@ test("small synthetic profile includes egress and both invoice-package reserves"
 });
 
 test("prior shared expenses block remaining-month admission and are never reset", () => {
-  const f = setup(1, 5000000), before = structuredClone(f);
+  const f = setup(1, 6000000), before = structuredClone(f);
   assert.throws(
     () => validateFinancialCapacityAdmission(f.policy, f.input, at),
     /financial_capacity_remaining_month_exceeds_stop/,
@@ -138,6 +141,8 @@ test("stale, expired and cross-month ledger inputs fail closed", () => {
 
 test("runtime rejects unaffordable profile before inventory, collection, reservation or snapshot write", async () => {
   const f = setup();
+  f.policy.profile.otherMicroUSDPerAttempt = 20000;
+  f.input.profile.otherMicroUSDPerAttempt = 20000;
   let reads = 0, network = 0, writes = 0;
   const ledgerRecord = {
     version: 2,

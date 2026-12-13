@@ -57,11 +57,11 @@ const request = (id, cost, at, participant = "production") => ({
   forecastMicroUSD: cost,
 });
 
-test("only December 2026 receives the 8/4.50/7.20 exception", () => {
+test("only December 2026 receives the 11/4.50/9.90 exception", () => {
   assert.deepEqual(monthlyBackupBudgetAt(december), {
-    authorizedMicroUSD: 10000000,
+    authorizedMicroUSD: 11000000,
     alertMicroUSD: 4500000,
-    stopMicroUSD: 9000000,
+    stopMicroUSD: 9900000,
   });
   for (
     const at of [
@@ -79,7 +79,7 @@ test("only December 2026 receives the 8/4.50/7.20 exception", () => {
   assert(Object.isFrozen(monthlyBackupBudgetAt(december)));
 });
 
-test("December preserves the 4.50 alert, admits up to 7.20 and refuses one additional microUSD", async () => {
+test("December preserves the 4.50 alert, admits up to 9.90 and refuses one additional microUSD", async () => {
   const s = storage();
   assert.equal(
     (await reserveMonthlyBackupBudget(
@@ -99,11 +99,11 @@ test("December preserves the 4.50 alert, admits up to 7.20 and refuses one addit
   );
   const last = await reserveMonthlyBackupBudget(
     s,
-    request("at-stop", 4500000, december),
+    request("at-stop", 5400000, december),
     december,
   );
   assert.equal(last.execute, true);
-  assert.equal(last.projectedUpperMicroUSD, 9000000);
+  assert.equal(last.projectedUpperMicroUSD, 9900000);
   assert.equal(
     (await reserveMonthlyBackupBudget(
       s,
@@ -114,7 +114,7 @@ test("December preserves the 4.50 alert, admits up to 7.20 and refuses one addit
   );
   assert.equal(
     (await readMonthlyBackupBudget(s, december)).reservedMicroUSD,
-    9000000,
+    9900000,
   );
   assert.equal(
     (await readMonthlyBackupBudget(s, december)).remainingBeforeStopMicroUSD,
@@ -123,7 +123,7 @@ test("December preserves the 4.50 alert, admits up to 7.20 and refuses one addit
 });
 
 test("all five participants compete for the same December stop under concurrency", async () => {
-  const s = storage(7800000);
+  const s = storage(8700000);
   const results = await Promise.all(
     ["production", "staging", "monitor", "vault", "recovery"].map((p) =>
       reserveMonthlyBackupBudget(
@@ -136,11 +136,11 @@ test("all five participants compete for the same December stop under concurrency
   assert.equal(results.filter((r) => r.execute).length, 3);
   assert.equal(
     (await readMonthlyBackupBudget(s, december)).projectedUpperMicroUSD,
-    9000000,
+    9900000,
   );
   assert.equal(
     (await readMonthlyBackupBudget(s, december)).observedSpendUpperMicroUSD,
-    7800000,
+    8700000,
   );
 });
 
@@ -267,6 +267,6 @@ test("authorized December exception admits a bounded synthetic shared forecast l
     },
   }, december);
   assert.equal(result.projectedMonthUpperMicroUSD, 5147864);
-  assert.equal(9000000 - result.projectedMonthUpperMicroUSD, 3852136);
+  assert.equal(9900000 - result.projectedMonthUpperMicroUSD, 4752136);
   assert.deepEqual(proof, before);
 });
