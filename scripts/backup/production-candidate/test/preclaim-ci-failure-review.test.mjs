@@ -3,9 +3,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createAutomaticFailureReview } from "../automatic-failure-review.mjs";
-import { PRECLAIM_CI_REASON } from "../preclaim-ci-failure-review.mjs";
+import {
+  PRECLAIM_CI_REASON,
+  PRECLAIM_CLIENT_REASON,
+} from "../preclaim-ci-failure-review.mjs";
 
-function fixture() {
+function fixture(nativeClient = false) {
   let at = Date.parse("2026-12-09T02:30:00Z");
   const scope = {
     version: 1,
@@ -20,7 +23,7 @@ function fixture() {
     failedHead: "a".repeat(40),
     fixedHead: "b".repeat(40),
     evidenceCommit: "b".repeat(40),
-    reason: PRECLAIM_CI_REASON,
+    reason: nativeClient ? PRECLAIM_CLIENT_REASON : PRECLAIM_CI_REASON,
     fromUTC: new Date(at - 1000).toISOString(),
     untilUTC: new Date(at + 20 * 60000).toISOString(),
   };
@@ -102,11 +105,15 @@ function fixture() {
     updated_at: new Date(at - 30000).toISOString(),
   };
   const steps = [
-    { name: "Run npm test", number: 5, conclusion: "failure" },
+    {
+      name: "Run npm test",
+      number: 5,
+      conclusion: nativeClient ? "success" : "failure",
+    },
     {
       name: "Prepare pinned read-only native client",
       number: 6,
-      conclusion: "skipped",
+      conclusion: nativeClient ? "failure" : "skipped",
     },
     { name: "Prepare protected inputs", number: 7, conclusion: "skipped" },
     {
@@ -163,6 +170,42 @@ function fixture() {
 }
 const action = (f, act) =>
   f.api.execute({ action: act, reviewId: f.scope.reviewId });
+test("native client pull failure is reconciled only before input preparation and claim", async () => {
+  const f = fixture(true), before = structuredClone([...f.data]);
+  const r = await action(f, "reconcile");
+  assert.equal(r.captureTriggered, false);
+  assert.equal(r.claimWasAbsent, true);
+  assert(!f.data.has("automatic/pending"));
+  for (const [k, v] of before) {
+    if (k !== "automatic/pending") assert.deepEqual(f.data.get(k), v);
+  }
+});
+for (
+  const [name, change] of Object.entries({
+    testsFailed: (f) => f.job.steps[0].conclusion = "failure",
+    clientSucceeded: (f) => f.job.steps[1].conclusion = "success",
+    inputsPrepared: (f) => f.job.steps[2].conclusion = "success",
+    claimStarted: (f) => f.job.steps[3].conclusion = "failure",
+    cleanupFailed: (f) => f.job.steps[4].conclusion = "failure",
+    duplicateClient: (f) => f.job.steps.push({ ...f.job.steps[1] }),
+    reorderedClient: (f) => f.job.steps[1].number = 10,
+    operationPresent: (f) =>
+      f.data.set("operation/" + f.scope.operationId, { phase: "failed" }),
+    activeCapture: (f) => f.data.set("active-operation", { phase: "active" }),
+  })
+) {
+  test(
+    "native client preclaim review refuses " + name + " without writes",
+    async () => {
+      const f = fixture(true);
+      change(f);
+      const before = structuredClone([...f.data]);
+      await assert.rejects(action(f, "reconcile"));
+      assert.deepEqual([...f.data], before);
+      assert.deepEqual(f.writes, []);
+    },
+  );
+}
 test("preclaim status reads matching latch and absent operation without provider calls or writes", async () => {
   const f = fixture(), r = await action(f, "status");
   assert.equal(r.target.pendingMatched, true);

@@ -30,23 +30,7 @@ jobs:
       - working-directory: scripts/backup/production-candidate
         run: npm test
       - name: Prepare pinned read-only native client
-        run: |
-          docker pull postgres@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
-          cat > "$RUNNER_TEMP/pg_dump" <<'CLIENT'
-          #!/bin/sh
-          set -eu
-          image='postgres@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7'
-          if [ "${1:-}" = '--version' ]; then
-            exec docker run --rm --pull=never --network none --entrypoint pg_dump "$image" --version
-          fi
-          exec docker run --rm --pull=never --network host --label xfinder.production-backup-client=true \
-            -v "$PGSSLROOTCERT:/run/backup-ca.crt:ro" \
-            -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE \
-            -e PGSSLMODE -e PGSSLROOTCERT=/run/backup-ca.crt \
-            -e PGOPTIONS -e PGCONNECT_TIMEOUT -e PGGSSENCMODE \
-            --entrypoint pg_dump "$image" "$@"
-          CLIENT
-          chmod 700 "$RUNNER_TEMP/pg_dump"
+        run: sh scripts/backup/production-candidate/prepare-native-client.sh
       - name: Prepare protected inputs
         env:
           PRODUCTION_BACKUP_INPUT: ${{ secrets.PRODUCTION_BACKUP_INPUT }}

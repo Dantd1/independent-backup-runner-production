@@ -28,7 +28,7 @@ import {
   reviewDatabaseContextFailure,
 } from "./database-context-failure-review.mjs";
 import {
-  PRECLAIM_CI_REASON,
+  isPreclaimCIReason,
   preclaimCIJobConfirmed,
   preclaimCIReceipt,
   preclaimCIStatus,
@@ -99,7 +99,7 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
       scope.failedHead !== scope.fixedHead && sha(scope.evidenceCommit) &&
       (scope.reason === "account_partition_policy_required" || native ||
         context || diagnostic ||
-        scope.reason === PRECLAIM_CI_REASON),
+        isPreclaimCIReason(scope.reason)),
     "automatic_review_scope_rejected",
   );
   const from = Date.parse(scope.fromUTC), until = Date.parse(scope.untilUTC);
@@ -290,8 +290,8 @@ export function createAutomaticFailureReview(
         String(job.id) === scope.jobId && job.name === "capture" &&
         job.status === "completed" && job.conclusion === "failure" &&
         job.steps?.filter((s) => s.conclusion === "failure").length === 1 &&
-        (scope.reason === PRECLAIM_CI_REASON
-          ? preclaimCIJobConfirmed(job)
+        (isPreclaimCIReason(scope.reason)
+          ? preclaimCIJobConfirmed(job, scope.reason)
           : scope.reason === DATABASE_CONTEXT_FAILURE
           ? databaseContextJobConfirmed(job)
           : nativeDumpReviewReason(scope.reason)
@@ -433,7 +433,7 @@ export function createAutomaticFailureReview(
           packagingFixCommit: scope.packagingFix.commit,
         }
         : {}),
-      ...(scope.reason === PRECLAIM_CI_REASON
+      ...(isPreclaimCIReason(scope.reason)
         ? { preclaimConfirmed: true, runCreatedAtUTC: run.created_at }
         : {}),
     };
@@ -563,7 +563,7 @@ export function createAutomaticFailureReview(
               target: await databaseContextReviewStatus(storage, s, now()),
             };
           }
-          if (s.reason === PRECLAIM_CI_REASON) {
+          if (isPreclaimCIReason(s.reason)) {
             return {
               status: "automatic_failure_review_observed",
               found: false,
@@ -615,7 +615,7 @@ export function createAutomaticFailureReview(
           },
         );
       }
-      if (scope.reason === PRECLAIM_CI_REASON) {
+      if (isPreclaimCIReason(scope.reason)) {
         return await reviewPreclaimCI(storage, input, scope, provider, {
           now,
           assertScope: () => automaticFailureReviewScope(env, now()),

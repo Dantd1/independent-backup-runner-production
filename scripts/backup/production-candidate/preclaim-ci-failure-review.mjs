@@ -1,6 +1,10 @@
 import { requireSafe as check } from "./http.mjs";
 
 export const PRECLAIM_CI_REASON = "production_ci_tests_failed_before_claim";
+export const PRECLAIM_CLIENT_REASON =
+  "production_native_client_pull_failed_before_claim";
+export const isPreclaimCIReason = (reason) =>
+  [PRECLAIM_CI_REASON, PRECLAIM_CLIENT_REASON].includes(reason);
 const same = (a, b) =>
   JSON.stringify(
     a,
@@ -38,12 +42,32 @@ export function preclaimCIReceipt(audit) {
   };
 }
 
-export function preclaimCIJobConfirmed(job) {
+export function preclaimCIJobConfirmed(job, reason = PRECLAIM_CI_REASON) {
   const step = (name, conclusion) =>
     job.steps?.filter((s) => s.name === name && s.conclusion === conclusion)
       .length === 1;
   const failed = job.steps?.filter((s) => s.conclusion === "failure");
   const number = (name) => job.steps?.find((s) => s.name === name)?.number;
+  if (reason === PRECLAIM_CLIENT_REASON) {
+    return failed?.length === 1 &&
+      failed[0].name === "Prepare pinned read-only native client" &&
+      step("Run npm test", "success") &&
+      step("Prepare pinned read-only native client", "failure") &&
+      step("Prepare protected inputs", "skipped") &&
+      step("Claim one coordinator intent and capture", "skipped") &&
+      step("Remove private inputs and backup clients", "success") &&
+      [
+        "Run npm test",
+        "Prepare pinned read-only native client",
+        "Prepare protected inputs",
+        "Claim one coordinator intent and capture",
+      ]
+        .every((name, i, rows) =>
+          Number.isSafeInteger(number(name)) &&
+          (i === 0 || number(name) > number(rows[i - 1]))
+        );
+  }
+  if (reason !== PRECLAIM_CI_REASON) return false;
   return failed?.length === 1 && failed[0].name === "Run npm test" &&
     step("Run npm test", "failure") &&
     step("Prepare pinned read-only native client", "skipped") &&
@@ -86,7 +110,7 @@ export async function reviewPreclaimCI(storage, input, scope, provider, {
 }) {
   return await storage.transaction(async (tx) => {
     assertScope();
-    check(scope.reason === PRECLAIM_CI_REASON, "preclaim_ci_scope_required");
+    check(isPreclaimCIReason(scope.reason), "preclaim_ci_scope_required");
     const key = "automatic/reconciliation/" + input.reviewId;
     const prior = await tx.get(key);
     const pending = await tx.get("automatic/pending");
