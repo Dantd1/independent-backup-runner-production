@@ -4,6 +4,7 @@ import { financialPolicyForWorker } from "./financial-worker-policy.mjs";
 import { FINANCIAL_INVENTORY_MODE } from "./financial-inventory-basis.mjs";
 import { limitedBody } from "./limited-body.mjs";
 import { runScheduledCapacityValidation } from "./scheduled-capacity-validation.mjs";
+import { runScheduledCatalogReview } from "./scheduled-catalog-review.mjs";
 import {
   GITHUB_REVIEW_BLOCKED,
   reviewGithubFailureReply,
@@ -368,6 +369,8 @@ export default {
       log: (row) => console.info(JSON.stringify(row)),
     });
     if (validation !== undefined) return validation;
+    const review = await runScheduledCatalogReview(env, stub, {log: (row) => console.info(JSON.stringify(row))});
+    if (review !== undefined) return review;
     if (env.AUTOMATIC_DISPATCH_ENABLED !== "true") {
       return { status: "automatic_dispatch_disabled" };
     }

@@ -9,7 +9,7 @@ import {
 } from "../automatic-failure-review.mjs";
 import { createAutomaticDispatch } from "../automatic-dispatch.mjs";
 
-function setup({ native = false } = {}) {
+function setup({ native = false, catalog = false } = {}) {
   let at = Date.parse("2026-12-04T21:00:00Z");
   const scope = {
     version: 1,
@@ -167,6 +167,17 @@ function setup({ native = false } = {}) {
     }],
   };
   const ref = { object: { sha: scope.fixedHead } }, requests = [];
+  if (catalog) {
+    scope.reason = "source_catalog_changed";
+    scope.catalogReview = {format: "source-catalog-diagnostic-retry-v1", observedKey: "monitor:xfinder-health",
+      sourceChangeUTC: new Date(at - 58500).toISOString(), observedAtUTC: new Date(at - 2000).toISOString(), maxAutomaticRetries: 1};
+    env.CAPACITY_VALIDATION_ENABLED = "false";
+    env.AUTOMATIC_FAILURE_REVIEW_JSON = JSON.stringify(scope);
+    for (const key of ["active-operation", "operation/" + scope.operationId]) Object.assign(data.get(key), {reason: scope.reason, sourceRequests: 12, maxSourceRequests: 100});
+    data.get("last-attempt").reason = scope.reason;
+    jobs.jobs[0].steps = ["Run npm test", "Prepare pinned read-only native client", "Prepare protected inputs", "Claim one coordinator intent and capture", "Remove private inputs and backup clients"]
+      .map((name,i) => ({name,number:i+1,conclusion:i===3?"failure":"success"}));
+  }
   const fetcher = async (url, options) => {
     assert.equal(inTransaction, false);
     assert.equal(options.method, "GET");
@@ -204,6 +215,31 @@ function setup({ native = false } = {}) {
 const input = (f, action = "reconcile") => ({
   reviewId: f.scope.reviewId,
   action,
+});
+test("catalog review retains every failed lease, budget, counter and health record; replay cannot unlatch a later intent", async () => {
+  const f=setup({catalog:true}), before=new Map(structuredClone([...f.data]));
+  const result=await f.review.execute(input(f));
+  assert.equal(result.catalogDiagnosticRetryReviewed,true);
+  assert.equal(result.captureTriggered,false);
+  assert.equal(result.maximumAdditionalAutomaticAttempts,1);
+  preserved(f,before);
+  f.data.set("automatic/pending",{dispatchId:"later"});
+  const after=structuredClone([...f.data]);
+  assert.equal((await f.review.execute(input(f))).status,"automatic_failure_already_reviewed");
+  assert.deepEqual([...f.data],after);
+});
+for (const [name, mutate] of [
+  ["unmatched active lease",f=>f.data.get("active-operation").sourceRequests++],
+  ["unbounded source count",f=>{for(const k of ["active-operation","operation/"+f.scope.operationId])f.data.get(k).sourceRequests=101}],
+  ["different recorded failure",f=>f.data.get("last-attempt").reason="other_failure"],
+  ["source change before operation",f=>f.scope.catalogReview.sourceChangeUTC=new Date(f.now()-60000).toISOString()],
+  ["unreviewed retry count",f=>f.scope.catalogReview.maxAutomaticRetries=2],
+  ["observation predates job",f=>f.scope.catalogReview.observedAtUTC=new Date(f.now()-57000).toISOString()],
+  ["failed cleanup",f=>f.jobs.jobs[0].steps[4].conclusion="failure"],
+  ["capacity validation open",f=>f.env.CAPACITY_VALIDATION_ENABLED="true"],
+]) test(`catalog review rejects ${name} without mutation`,async()=>{
+  const f=setup({catalog:true});mutate(f);f.env.AUTOMATIC_FAILURE_REVIEW_JSON=JSON.stringify(f.scope);
+  const before=structuredClone([...f.data]);await assert.rejects(f.review.execute(input(f)));assert.deepEqual([...f.data],before);
 });
 test("status exposes only scoped readiness and performs no provider IO", async () => {
   const f = setup(), before = structuredClone([...f.data]);

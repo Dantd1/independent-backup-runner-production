@@ -1,4 +1,5 @@
 import { readReviewScope } from "./automatic-review-scope-transport.mjs";
+import { CATALOG_FAILURE, validateCatalogReview, catalogLeaseConfirmed } from "./catalog-failure-review.mjs";
 import { approvedHistoryDigest } from "./native-dump-approved-history.mjs";
 import { requireSafe as check } from "./http.mjs";
 import { readReviewGithubJSON } from "./automatic-review-github-body.mjs";
@@ -76,7 +77,8 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
   const native = scope?.reason === "production_native_capability_drift";
   const context = scope?.reason === DATABASE_CONTEXT_FAILURE;
   const diagnostic = nativeDumpReviewReason(scope?.reason);
-  const acceptedFields = native
+  const catalog = scope?.reason === CATALOG_FAILURE;
+  const acceptedFields = catalog ? [...fields, "catalogReview"] : native
     ? [...fields, "configurationFix"]
     : context
     ? [...fields, "packagingFix"]
@@ -97,7 +99,7 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
       /^[a-z]{20}$/.test(scope.projectRef) &&
       sha(scope.failedHead) && sha(scope.fixedHead) &&
       scope.failedHead !== scope.fixedHead && sha(scope.evidenceCommit) &&
-      (scope.reason === "account_partition_policy_required" || native ||
+      (scope.reason === "account_partition_policy_required" || native || catalog ||
         context || diagnostic ||
         isPreclaimCIReason(scope.reason)),
     "automatic_review_scope_rejected",
@@ -110,6 +112,10 @@ export function automaticFailureReviewScope(env, at = Date.now()) {
     "automatic_review_window_expired",
   );
   if (native) nativeProfileFailureEvidence(scope);
+  if (catalog) {
+    validateCatalogReview(scope);
+    check(env.CAPACITY_VALIDATION_ENABLED === "false", "catalog_review_requires_closed_capacity");
+  }
   if (diagnostic) {
     nativeDumpDiagnosticEvidence(scope);
     check(
@@ -170,6 +176,7 @@ function receipt(audit) {
     successHealthUnchanged: true,
     monthlyCounterUnchanged: true,
     captureTriggered: false,
+    ...(audit.catalogReview ? {catalogDiagnosticRetryReviewed: true, maximumAdditionalAutomaticAttempts: 1} : {}),
     ...(audit.configurationFix
       ? {
         nativeConfigurationReductionReviewed: true,
@@ -292,7 +299,7 @@ export function createAutomaticFailureReview(
         job.steps?.filter((s) => s.conclusion === "failure").length === 1 &&
         (isPreclaimCIReason(scope.reason)
           ? preclaimCIJobConfirmed(job, scope.reason)
-          : scope.reason === DATABASE_CONTEXT_FAILURE
+          : [DATABASE_CONTEXT_FAILURE, CATALOG_FAILURE].includes(scope.reason)
           ? databaseContextJobConfirmed(job)
           : nativeDumpReviewReason(scope.reason)
           ? nativeDumpDiagnosticJobConfirmed(job)
@@ -645,7 +652,7 @@ export function createAutomaticFailureReview(
               prior.operationId === scope.operationId &&
               prior.reason === scope.reason &&
               prior.evidenceCommit === scope.evidenceCommit &&
-              same(prior.configurationFix, scope.configurationFix),
+              same(prior.configurationFix, scope.configurationFix) && same(prior.catalogReview, scope.catalogReview),
             "automatic_review_already_rolled_back",
           );
           return {
@@ -663,7 +670,9 @@ export function createAutomaticFailureReview(
             operation.reason === scope.reason &&
             operation.projectRef === scope.projectRef &&
             operation.repository === scope.repository &&
-            active.sourceRequests === 0 && operation.sourceRequests === 0,
+            (scope.reason === CATALOG_FAILURE
+              ? catalogLeaseConfirmed(active, operation, scope)
+              : active.sourceRequests === 0 && operation.sourceRequests === 0),
           "automatic_review_failed_lease_unconfirmed",
         );
         const last = await tx.get("last-attempt");
@@ -675,6 +684,10 @@ export function createAutomaticFailureReview(
             operation.startedAt <= last.at && last.at <= now(),
           "automatic_review_last_attempt_changed",
         );
+        if (scope.reason === CATALOG_FAILURE) check(
+          Date.parse(scope.catalogReview.sourceChangeUTC) <= last.at &&
+          Date.parse(scope.catalogReview.observedAtUTC) > Date.parse(provider?.runCompletedAtUTC ?? prior?.provider?.runCompletedAtUTC),
+          "catalog_review_observation_predates_failure");
         const health = await tx.get("success-health");
         check(
           !health ||
@@ -697,7 +710,7 @@ export function createAutomaticFailureReview(
               prior.dispatchId === scope.dispatchId && !pending &&
               prior.evidenceCommit === scope.evidenceCommit &&
               prior.provider.fixedHead === scope.fixedHead &&
-              same(prior.configurationFix, scope.configurationFix) &&
+              same(prior.configurationFix, scope.configurationFix) && same(prior.catalogReview, scope.catalogReview) &&
               count === prior.counter && same(health, prior.successHealth),
             "automatic_review_rollback_conflict",
           );
@@ -745,6 +758,7 @@ export function createAutomaticFailureReview(
           reason: scope.reason,
           evidenceCommit: scope.evidenceCommit,
           provider,
+          ...(scope.catalogReview ? {catalogReview: structuredClone(scope.catalogReview)} : {}),
           ...(scope.configurationFix
             ? { configurationFix: structuredClone(scope.configurationFix) }
             : {}),
