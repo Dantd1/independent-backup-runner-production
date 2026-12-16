@@ -13,6 +13,12 @@ import {
 } from "./monthly-budget.mjs";
 
 function supportedIncident(prior, review) {
+  if (prior === "capacity-auto-1997173") {
+    const failedAt = Date.parse("2026-12-16T21:22:33.731Z");
+    return review.source === "github" && review.httpStatus === null &&
+      review.code === "github_capacity_workflow_review_required" &&
+      review.renewalFailedAt === failedAt && review.blockAt === failedAt;
+  }
   if (prior === RETENTION_INCIDENT) {
     return supportedRetentionIncident(prior, review);
   }

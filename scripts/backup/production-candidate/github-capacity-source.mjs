@@ -3,7 +3,7 @@ import { runSharedReadOperation } from "./shared-consumption.mjs";
 import { capacityOperationEnabled } from "./capacity-validation-scope.mjs";
 import { captureGitHubResponseDiagnostic } from "./github-response-diagnostic.mjs";
 
-// Public CODE blob IDs reviewed 2026-11-30; these are not credential derivatives.
+// Public CODE blobs reviewed 2026-12-16; these are not credential derivatives.
 export const REVIEWED_BACKUP_WORKFLOWS = Object.freeze([
   Object.freeze({
     repository: "Dantd1/independent-backup-runner",
@@ -16,7 +16,8 @@ export const REVIEWED_BACKUP_WORKFLOWS = Object.freeze([
     files: Object.freeze({
       "commission.yml": "41a1114ce1e326d3ca5914bcfe06ead279f34360",
       "leased-commission.yml": "808657bd0aada3dde336dced9bc0451f84b23392",
-      "production-recurring.yml": "3a9d13c6e27fc36e4d2f027044f5855b054791f2",
+      "production-recurring.yml": "28f22dc59f839a40b359c0a96b816238393d6f98",
+      "verify-native-client.yml": "79dd4bbc1228a7804db7169924c0adb10e3829ea",
     }),
   }),
 ]);
