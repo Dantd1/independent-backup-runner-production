@@ -3,6 +3,7 @@ import { createBackupCoordinator } from "./coordinator-state.mjs";
 import { financialPolicyForWorker } from "./financial-worker-policy.mjs";
 import { FINANCIAL_INVENTORY_MODE } from "./financial-inventory-basis.mjs";
 import { limitedBody } from "./limited-body.mjs";
+import { runScheduledCapacityValidation } from "./scheduled-capacity-validation.mjs";
 import {
   GITHUB_REVIEW_BLOCKED,
   reviewGithubFailureReply,
@@ -357,15 +358,19 @@ for (
 }
 export default {
   async scheduled(_event, env) {
-    if (
-      env.COORDINATOR_ENABLED !== "true" ||
-      env.AUTOMATIC_DISPATCH_ENABLED !== "true"
-    ) {
+    if (env.COORDINATOR_ENABLED !== "true") {
       return { status: "automatic_dispatch_disabled" };
     }
     const stub = env.BACKUP_COORDINATOR.getByName(
       env.BILLING_ACCOUNT_REFERENCE,
     );
+    const validation = await runScheduledCapacityValidation(env, stub, {
+      log: (row) => console.info(JSON.stringify(row)),
+    });
+    if (validation !== undefined) return validation;
+    if (env.AUTOMATIC_DISPATCH_ENABLED !== "true") {
+      return { status: "automatic_dispatch_disabled" };
+    }
     return await dispatchWithCapacityRenewal(env, stub);
   },
   async fetch(request, env) {
