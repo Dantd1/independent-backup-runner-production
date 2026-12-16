@@ -2,11 +2,20 @@ import { requireSafe as check } from "./http.mjs";
 import { financialPolicyForWorker } from "./financial-worker-policy.mjs";
 import { validateFinancialCapacityAdmission } from "./financial-capacity-admission.mjs";
 import {
+  requireRedistributedRetention,
+  RETENTION_INCIDENT,
+  reviewedRetentionAdmission,
+  supportedRetentionIncident,
+} from "./retention-incident-review.mjs";
+import {
   monthlyBackupBudgetAt,
   readMonthlyBackupBudget,
 } from "./monthly-budget.mjs";
 
 function supportedIncident(prior, review) {
+  if (prior === RETENTION_INCIDENT) {
+    return supportedRetentionIncident(prior, review);
+  }
   if (prior === "capacity-auto-1996323") {
     const failedAt = Date.parse("2026-12-08T00:52:35.572Z");
     return review.source === null && review.httpStatus === null &&
@@ -34,9 +43,10 @@ function supportedIncident(prior, review) {
 function diagnosticMatches(record, review) {
   const diagnostic = record?.sourceDiagnostic;
   if (
-    ["capacity-auto-1996224", "capacity-auto-1996323"].includes(
-      review.priorOperationId,
-    )
+    ["capacity-auto-1996224", "capacity-auto-1996323", RETENTION_INCIDENT]
+      .includes(
+        review.priorOperationId,
+      )
   ) {
     return diagnostic === undefined || diagnostic === null ||
       diagnostic.source === null && diagnostic.httpStatus === null;
@@ -119,6 +129,8 @@ export async function reviewAutomaticCapacityFailure(tx, env, nextId, at) {
       !await tx.get("capacity/active-operation") &&
       (prior === "capacity-auto-1996224"
         ? matchesReviewedAnalyticsAdmission(admission, review)
+        : prior === RETENTION_INCIDENT
+        ? reviewedRetentionAdmission(admission, review)
         : !admission) &&
       await tx.get("capacity-validation/count/" + prior) === undefined &&
       !await tx.get(key) &&
@@ -128,6 +140,9 @@ export async function reviewAutomaticCapacityFailure(tx, env, nextId, at) {
       !env.CAPACITY_VALIDATION_KV_FAILURE_REVIEW_JSON,
     "automatic_capacity_failure_review_required",
   );
+  if (prior === RETENTION_INCIDENT) {
+    requireRedistributedRetention(env, admission, review);
+  }
   if (prior === "capacity-auto-1996323") {
     // The exact financial incident may only be reviewed under the newly funded
     // December policy, with current ledger/protection, before writing any audit.
@@ -173,7 +188,7 @@ export async function reviewAutomaticCapacityFailure(tx, env, nextId, at) {
       }
       : {}),
     admissionWasAbsent: !admission,
-    ...(prior === "capacity-auto-1996224"
+    ...(["capacity-auto-1996224", RETENTION_INCIDENT].includes(prior)
       ? {
         failedAdmissionPreserved: true,
         reviewedAdmission: structuredClone(admission),
