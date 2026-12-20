@@ -2,6 +2,7 @@ import { requireSafe as check } from "./http.mjs";
 import { financialPolicyForWorker } from "./financial-worker-policy.mjs";
 import { validateFinancialCapacityAdmission } from "./financial-capacity-admission.mjs";
 import {
+  isRetentionIncident,
   requireRedistributedRetention,
   RETENTION_INCIDENT,
   reviewedRetentionAdmission,
@@ -19,7 +20,7 @@ function supportedIncident(prior, review) {
       review.code === "github_capacity_workflow_review_required" &&
       review.renewalFailedAt === failedAt && review.blockAt === failedAt;
   }
-  if (prior === RETENTION_INCIDENT) {
+  if (isRetentionIncident(prior)) {
     return supportedRetentionIncident(prior, review);
   }
   if (prior === "capacity-auto-1996323") {
@@ -49,7 +50,12 @@ function supportedIncident(prior, review) {
 function diagnosticMatches(record, review) {
   const diagnostic = record?.sourceDiagnostic;
   if (
-    ["capacity-auto-1996224", "capacity-auto-1996323", RETENTION_INCIDENT]
+    [
+      "capacity-auto-1996224",
+      "capacity-auto-1996323",
+      RETENTION_INCIDENT,
+      "capacity-auto-1997475",
+    ]
       .includes(
         review.priorOperationId,
       )
@@ -135,7 +141,7 @@ export async function reviewAutomaticCapacityFailure(tx, env, nextId, at) {
       !await tx.get("capacity/active-operation") &&
       (prior === "capacity-auto-1996224"
         ? matchesReviewedAnalyticsAdmission(admission, review)
-        : prior === RETENTION_INCIDENT
+        : isRetentionIncident(prior)
         ? reviewedRetentionAdmission(admission, review)
         : !admission) &&
       await tx.get("capacity-validation/count/" + prior) === undefined &&
@@ -146,7 +152,7 @@ export async function reviewAutomaticCapacityFailure(tx, env, nextId, at) {
       !env.CAPACITY_VALIDATION_KV_FAILURE_REVIEW_JSON,
     "automatic_capacity_failure_review_required",
   );
-  if (prior === RETENTION_INCIDENT) {
+  if (isRetentionIncident(prior)) {
     requireRedistributedRetention(env, admission, review);
   }
   if (prior === "capacity-auto-1996323") {
@@ -194,7 +200,7 @@ export async function reviewAutomaticCapacityFailure(tx, env, nextId, at) {
       }
       : {}),
     admissionWasAbsent: !admission,
-    ...(["capacity-auto-1996224", RETENTION_INCIDENT].includes(prior)
+    ...((prior === "capacity-auto-1996224" || isRetentionIncident(prior))
       ? {
         failedAdmissionPreserved: true,
         reviewedAdmission: structuredClone(admission),

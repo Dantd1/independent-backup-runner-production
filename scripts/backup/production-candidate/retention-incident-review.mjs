@@ -1,10 +1,18 @@
 import { requireSafe as check } from "./http.mjs";
 import {
+  DEC20_RETENTION_INCIDENT,
+  requireDec20Redistribution,
+  reviewedDec20Admission,
+  supportedDec20Retention,
+} from "./retention-incident-dec20.mjs";
+import {
   requireRetentionFits,
   reviewRetentionProjection,
 } from "./retention-review.mjs";
 
 export const RETENTION_INCIDENT = "capacity-auto-1997150";
+export const isRetentionIncident = (prior) =>
+  prior === RETENTION_INCIDENT || prior === DEC20_RETENTION_INCIDENT;
 const failedAt = Date.parse("2026-12-16T15:37:41.735Z");
 const names = ["xfinder-backup-production", "xfinder-backup-staging-20261120"];
 const policy = (caps) => ({
@@ -21,12 +29,18 @@ const canonical = (v) =>
       : x;
   });
 export function supportedRetentionIncident(prior, review) {
+  if (prior === DEC20_RETENTION_INCIDENT) {
+    return supportedDec20Retention(prior, review);
+  }
   return prior === RETENTION_INCIDENT && review.source === null &&
     review.httpStatus === null &&
     review.code === "capacity_environment_retention_exceeds_guard" &&
     review.renewalFailedAt === failedAt && review.blockAt === failedAt;
 }
 export function reviewedRetentionAdmission(admission, review) {
+  if (review.priorOperationId === DEC20_RETENTION_INCIDENT) {
+    return reviewedDec20Admission(admission, review);
+  }
   if (
     !supportedRetentionIncident(review.priorOperationId, review) ||
     canonical(Object.keys(admission ?? {}).sort()) !==
@@ -63,6 +77,9 @@ export function reviewedRetentionAdmission(admission, review) {
     canonical(reviewRetentionProjection(original, profile, failedAt));
 }
 export function requireRedistributedRetention(env, admission, review) {
+  if (review.priorOperationId === DEC20_RETENTION_INCIDENT) {
+    return requireDec20Redistribution(env, admission, review);
+  }
   check(
     reviewedRetentionAdmission(admission, review),
     "retention_incident_admission_mismatch",
