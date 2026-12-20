@@ -132,7 +132,7 @@ export class BackupCoordinator extends DurableObject {
   async capacityStatus(input) {
     return {
       ...await this.capacity.status(input),
-      retentionIncidentReviewVersion: 1,
+      retentionIncidentReviewVersion: 2,
       automaticFailureReview: automaticFailureReviewStatus(this.env),
     };
   }
